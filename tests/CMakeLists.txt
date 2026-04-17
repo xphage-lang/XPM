@@ -1,0 +1,13 @@
+# XPM Test Suite
+file(GLOB_RECURSE UNIT_TESTS "${CMAKE_CURRENT_SOURCE_DIR}/unit/*.cpp")
+foreach(t ${UNIT_TESTS})
+    get_filename_component(name ${t} NAME_WE)
+    add_executable(test_${name} ${t})
+    target_include_directories(test_${name} PRIVATE ${CMAKE_SOURCE_DIR}/include)
+    target_link_libraries(test_${name} PRIVATE xpm_lib)
+    if(UNIX)
+        target_link_libraries(test_${name} PRIVATE pthread)
+    endif()
+    add_test(NAME unit/${name} COMMAND test_${name})
+    set_tests_properties(unit/${name} PROPERTIES TIMEOUT 30)
+endforeach()

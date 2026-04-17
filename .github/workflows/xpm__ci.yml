@@ -1,0 +1,61 @@
+name: XPM CI
+
+on:
+  push:
+    branches: [main]
+    paths-ignore: ['**.md', 'docs/**']
+  pull_request:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build-and-test:
+    name: Build & Test (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: ubuntu-latest
+            name: Linux x64
+          - os: ubuntu-24.04-arm
+            name: Linux ARM64
+          - os: macos-latest
+            name: macOS
+          - os: windows-latest
+            name: Windows x64
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install CMake (Linux)
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y cmake ninja-build
+
+      - name: Install CMake (macOS)
+        if: runner.os == 'macOS'
+        run: brew install cmake ninja
+
+      - name: Configure
+        shell: bash
+        run: |
+          cmake -S . -B build \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DXPM_BUILD_TESTS=ON
+
+      - name: Build
+        run: cmake --build build --parallel --config Release
+
+      - name: Test
+        run: ctest --test-dir build --output-on-failure --parallel 4 --timeout 30
+
+      - name: Smoke test
+        shell: bash
+        run: |
+          BIN=./build/xpm
+          [ -f ./build/Release/xpm.exe ] && BIN=./build/Release/xpm.exe
+          [ -f ./build/xpm.exe ] && BIN=./build/xpm.exe
+          $BIN --version

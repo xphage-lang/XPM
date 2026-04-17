@@ -1,0 +1,12 @@
+[package]
+name        = "hello-xphage"
+version     = "0.1.0"
+authors     = ["Your Name"]
+description = "A simple X-Phage project"
+edition     = "2025"
+
+[dependencies]
+net-http  = "^1.0"
+data-json = "^2.0"
+
+[dev-dependencies]

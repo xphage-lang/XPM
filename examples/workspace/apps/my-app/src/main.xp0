@@ -1,0 +1,5 @@
+~link io/console
+
+pulse main {
+    log_info("Workspace app running!")
+}

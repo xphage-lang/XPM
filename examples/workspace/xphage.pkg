@@ -1,0 +1,11 @@
+[workspace]
+members = [
+    "packages/core-utils",
+    "packages/net-client",
+    "apps/my-app",
+]
+
+# Shared dependency versions for all workspace members
+[workspace.dependencies]
+net-http  = "^1.2"
+data-json = "^2.0"

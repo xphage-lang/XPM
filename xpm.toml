@@ -1,0 +1,26 @@
+[package]
+name        = "xpm"
+version     = "1.0.0"
+authors     = ["AeonCoreX Lab"]
+description = "The X-Phage Package Manager"
+license     = "MIT"
+repository  = "https://github.com/AeonCoreX-Lab/XPM"
+homepage    = "https://github.com/AeonCoreX-Lab/XPM"
+readme      = "README.md"
+edition     = "2025"
+keywords    = ["xphage", "package-manager", "xpm"]
+
+[build]
+system    = "bash scripts/build.sh"
+cmake     = "CMakeLists.txt"
+min_cmake = "3.20"
+std       = "c++17"
+
+# XPM has no runtime dependencies — fully self-contained
+[dependencies]
+
+[dev-dependencies]
+
+[[bin]]
+name = "xpm"
+path = "src/cli/main.cpp"
