@@ -40,6 +40,14 @@ external tool, discovered via `--compiler`, `$XPM_XPHAGE`,
   against the index or `xpm.lock`. Stdout is unchanged;
   `XPM_QUIET=1` silences the progress lines.
 
+- Cargo-style build progress on stderr: `xpm build`, `xpm run`
+  and `xpm check` print `Compiling <name> v<version> (<root>)`
+  before the compiler runs and `Finished in <elapsed>` (e.g.
+  `Finished in 0.42s`) once it succeeds; `xpm run` also prints
+  `Running <binary>` before executing the program. A failed
+  compile prints no `Finished` line. `XPM_QUIET=1` silences
+  these lines too.
+
 - Any-git-platform URLs: scp-style `user@host:path` remotes
   (GitLab, Codeberg/Gitea, self-hosted) are recognised for
   direct git dependencies and index locations, not only
