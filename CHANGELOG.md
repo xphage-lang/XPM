@@ -23,6 +23,8 @@ of the release notes, not an afterthought.
 
 ## [Unreleased]
 
+## [0.1.1] - 2026-12-11
+
 XPM v0.1.1 — a small, focused release since
 [v0.1.0](https://github.com/xphage-lang/XPM/releases/tag/v0.1.0):
 Cargo-style progress output so fetching and building no longer
