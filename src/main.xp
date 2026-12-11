@@ -334,6 +334,7 @@ pulse index_dir(loc: str) -> str {
     if looks_like_url(loc) && !is_abs_path(loc) {
         if !git_available() { die("git is required to fetch the index") }
         atom dest = path_join(path_join(cache_dir(), "index"), sanitize(loc))
+        status("Fetching", "from Spore registry")
         if io_is_dir(dest) {
             git_cap(dest, "pull --ff-only --quiet")
             return dest
@@ -509,6 +510,7 @@ pulse resolve_git_dep(ctx: mut_ref Ctx, queue: mut_ref Vec<DepReq>, req: ref Dep
     }
     shadow gitref = req.tag
     if req.rev != "" { gitref = req.rev }
+    status("Downloading", req.name)
     atom fr = fetch_git(req.git, gitref, req.name)
     atom man = manifest_load(fr.dir)
     check_pkg_name(req.name, man, req.git)
@@ -603,10 +605,12 @@ pulse resolve_index_dep(ctx: mut_ref Ctx, queue: mut_ref Vec<DepReq>, req: ref D
         if entry.versions.get(vi).version == chosen { ivc = entry.versions.get(vi) }
         vi += 1
     }
+    status("Downloading", f"{req.name} v{chosen}")
     atom fr = fetch_git(entry.repository, ivc.commit, req.name)
     if ivc.commit != "" && fr.commit != ivc.commit {
         die(f"commit mismatch for '{req.name}': index pins {ivc.commit}, repository HEAD is {fr.commit}")
     }
+    status("Verifying", f"checksum for {req.name} v{chosen}")
     atom sha = tree_sha256(fr.dir)
     if sha == "" { die(f"cannot compute tree checksum for '{req.name}'") }
     if ivc.sha256 != "" && sha != ivc.sha256 {
@@ -794,7 +798,9 @@ pulse lockpkg_ensure(lp: ref LockPkg, index_flag: str, man: ref PkgManifest) -> 
     } else {
         die(f"unknown source in xpm.lock for '{lp.name}': {lp.source}")
     }
+    status("Downloading", f"{lp.name} v{lp.version}")
     atom fr = fetch_git(url, lp.commit, lp.name)
+    status("Verifying", f"checksum for {lp.name} v{lp.version}")
     atom sha = tree_sha256(fr.dir)
     if lp.sha256 != "" && sha != lp.sha256 {
         die(f"checksum mismatch for '{lp.name}': xpm.lock records {lp.sha256}, fetched tree hashes to {sha}")
@@ -1727,7 +1733,8 @@ pulse usage_text() -> str {
     t = t + "  --compiler=<path>      path to the xphage compiler binary\n"
     t = t + "  --tag=<tag>            (add) git tag to pin\n\n"
     t = t + "Environment: XPHAGE_HOME (compiler tree), XPM_XPHAGE (compiler\n"
-    t = t + "binary), XPM_INDEX (index location), XPM_CACHE_DIR (cache root).\n"
+    t = t + "binary), XPM_INDEX (index location), XPM_CACHE_DIR (cache root),\n"
+    t = t + "XPM_QUIET=1 (silence Fetching/Downloading progress lines).\n"
     t = t + "Default index: https://github.com/xphage-lang/Spore\n"
     return t
 }
