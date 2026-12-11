@@ -154,7 +154,8 @@ description = "Demo greeting library"
 repository  = "file:///path/to/greeter"
 publisher   = "XPM E2E"
 license     = "MIT"
-keywords    = []
+keywords    = ["greeting", "demo"]
+homepage    = "https://example.com/greeter"
 trust_level = "community"
 
 [[versions]]
@@ -194,6 +195,10 @@ authors     = ["Your Name"]
 license     = "MIT"
 edition     = "2025"
 repository  = "https://github.com/you/my-app"   # used by publish
+keywords    = ["cli"]                            # shown on the Spore site
+# homepage  = "https://example.com/my-app"       # shown on the Spore site
+# publisher = "your-team"                        # defaults to authors[0]
+# xphage_min = "0.1.0"                           # minimum compiler version
 
 [dependencies]
 # see the table above
@@ -309,10 +314,12 @@ the cached clone of the default index) and leaves commit/push/PR to you.
 - A package contributes the `.xh` files in its `src/` (non-recursive)
   plus its `[lib]` entry; multi-directory package layouts are not
   modelled yet.
-- `xphage_min` in published entries is recorded as `0.1.0`: the compiler's
-  `--version` banner still carries a stale pre-release version string
-  (a known compiler-tree issue), so XPM records the ecosystem release it
-  targets instead of parsing the banner.
+- `xphage_min` in published entries comes from `[package].xphage_min`
+  in the manifest, defaulting to `0.1.0` (the ecosystem release XPM
+  targets) when unset.
+- Re-publishing preserves maintainer-set registry metadata
+  (`trust_level`, and `homepage`/`keywords`/`publisher` when the
+  manifest does not set them) instead of resetting the entry.
 - Version requirements are minimums with an optional `=` exact pin;
   richer range syntax (`>=`, `<`, `~`) is not parsed.
 - Tested on Linux with the transpiler backend as default; `--backend`

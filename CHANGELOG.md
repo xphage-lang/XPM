@@ -32,6 +32,12 @@ external tool, discovered via `--compiler`, `$XPM_XPHAGE`,
 
 ### Added
 
+- Publish now carries Spore site metadata from `xpm.toml` into the
+  registry entry: `keywords`, `homepage`, `publisher` (falling back to
+  `authors[0]`), and `xphage_min`; re-publishing preserves
+  maintainer-set `trust_level`/`homepage`/`keywords`/`publisher`
+  instead of resetting them.
+
 - Cargo-style project workflow: `xpm new [--lib]`, `build`,
   `run [-- <args>...]`, `check`.
 - Dependencies from git URLs or from a **Spore** registry index

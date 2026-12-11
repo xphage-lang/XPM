@@ -93,12 +93,22 @@ authors = ["XPM E2E"]
 license = "MIT"
 edition = "2025"
 repository = "file://$TMP/greeter"
+keywords = ["greeting", "demo"]
+homepage = "https://example.com/greeter"
+publisher = "greeter-team"
+xphage_min = "0.1.0"
 
 [dependencies]
 
 [lib]
 path = "src/lib.xh"
+
+[docs]
+path = "docs/"
+pages = [{ title = "Getting Started", file = "getting-started.md", order = 1 }]
 EOF
+mkdir -p "$TMP/greeter/docs"
+echo "# Getting Started" > "$TMP/greeter/docs/getting-started.md"
 cd "$TMP/greeter"
 gitc add -A
 gitc commit -qm "greeter 0.1.0"
@@ -193,6 +203,13 @@ if [ "$ENTRY_SHA" = "$LOCK_SHA" ]; then
 else
     say_fail "index checksum matches the lock checksum (entry=$ENTRY_SHA lock=$LOCK_SHA)"
 fi
+for want in 'keywords = ["greeting", "demo"]' 'homepage = "https://example.com/greeter"' 'publisher = "greeter-team"' 'xphage_min = "0.1.0"' 'trust_level = "community"' '[docs]' 'getting-started.md'; do
+    if grep -qF "$want" "$TMP/index/packages/greeter.toml"; then
+        say_pass "index entry carries site metadata: $want"
+    else
+        say_fail "index entry carries site metadata: $want (entry: $(cat "$TMP/index/packages/greeter.toml"))"
+    fi
+done
 if grep -qF "commit = \"$GREETER_HEAD\"" "$TMP/index/packages/greeter.toml"; then
     say_pass "index entry pins the exact commit"
 else
@@ -269,6 +286,9 @@ YENTRY="$TMP/yankindex/packages/yankee.toml"
 DOCS_PIN=0123456789abcdef0123456789abcdef01234567
 sed -i "s/^docs_commit = .*/docs_commit = \"$DOCS_PIN\"/" "$YENTRY"
 sed -i "s/^yanked = false/yanked = true/" "$YENTRY"
+sed -i 's/^trust_level = "community"/trust_level = "verified"/' "$YENTRY"
+sed -i 's/^keywords = \[\]/keywords = ["yank"]/' "$YENTRY"
+sed -i '/^trust_level/a homepage = "https://example.com/yankee"' "$YENTRY"
 printf 'yanked_reason = "broken release: do not use"\n' >> "$YENTRY"
 sed -i 's/^version = "0.1.0"/version = "0.2.0"/' xpm.toml
 gitc add -A
@@ -289,6 +309,13 @@ if grep -qF 'version = "0.2.0"' "$YENTRY" && grep -qF 'yanked = true' "$YENTRY";
 else
     say_fail "entry lists 0.2.0 and keeps 0.1.0 yanked (entry: $(cat "$YENTRY"))"
 fi
+for want in 'trust_level = "verified"' 'keywords = ["yank"]' 'homepage = "https://example.com/yankee"'; do
+    if grep -qF "$want" "$YENTRY"; then
+        say_pass "maintainer metadata survives re-publish: $want"
+    else
+        say_fail "maintainer metadata survives re-publish: $want (entry: $(cat "$YENTRY"))"
+    fi
+done
 SPORE="${SPORE:-$HOME/workspace/spore/spore}"
 if [ -x "$SPORE" ]; then
     expect_out "spore validate accepts the rewritten entry" "0 error(s)" "$SPORE" validate "$TMP/yankindex"
