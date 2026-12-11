@@ -1,0 +1,12 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" role="img" aria-label="XPM logo">
+  <defs>
+    <linearGradient id="xpm-grad" gradientUnits="userSpaceOnUse" x1="0" y1="0" x2="512" y2="512">
+      <stop offset="0" stop-color="#6C63FF"/>
+      <stop offset="0.55" stop-color="#E040FB"/>
+      <stop offset="1" stop-color="#00E5FF"/>
+    </linearGradient>
+  </defs>
+  <path d="M256.0 74.6 L407.4 162.0 L256.0 249.4 L104.6 162.0 Z" fill="url(#xpm-grad)"/>
+  <path d="M98.9 171.9 L250.3 259.3 L250.3 434.1 L98.9 346.7 Z" fill="url(#xpm-grad)"/>
+  <path d="M261.7 259.3 L413.1 171.9 L413.1 346.7 L261.7 434.1 Z" fill="url(#xpm-grad)"/>
+</svg>

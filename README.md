@@ -1,3 +1,5 @@
+![XPM — the XPhage Package Manager](assets/xpm-banner-readme.png)
+
 # XPM — the XPhage Package Manager
 
 [![CI](https://github.com/xphage-lang/XPM/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/xphage-lang/XPM/actions/workflows/ci.yml)
