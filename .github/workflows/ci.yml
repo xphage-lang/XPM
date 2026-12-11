@@ -60,6 +60,14 @@ jobs:
           SPORE: ${{ github.workspace }}/spore-repo/spore
         run: |
           chmod +x ./xpm tests/run_e2e.sh "$SPORE"
+          # The Spore launcher discovers the compiler via
+          # $XPHAGE_HOME/build/{llvm,std}/xphage (source-tree
+          # layout) or xphage on PATH; CI has the release
+          # layout ($XPHAGE_HOME/bin/xphage), so put it on
+          # PATH or the e2e validator step cannot build.
+          export PATH="$XPHAGE_HOME/bin:$PATH"
+          command -v xphage
+          ls -la "$SPORE"
           sh ./xpm version
           bash tests/run_e2e.sh
 
@@ -84,6 +92,14 @@ jobs:
           SPORE: ${{ github.workspace }}/spore-repo/spore
         run: |
           chmod +x ./xpm tests/run_e2e.sh "$SPORE"
+          # The Spore launcher discovers the compiler via
+          # $XPHAGE_HOME/build/{llvm,std}/xphage (source-tree
+          # layout) or xphage on PATH; CI has the release
+          # layout ($XPHAGE_HOME/bin/xphage), so put it on
+          # PATH or the e2e validator step cannot build.
+          export PATH="$XPHAGE_HOME/bin:$PATH"
+          command -v xphage
+          ls -la "$SPORE"
           sh ./xpm version
           bash tests/run_e2e.sh
 
@@ -141,8 +157,11 @@ jobs:
       # MSYS2 provides only the g++ the compiler's link step
       # invokes for generated programs (UCRT64 gcc on x86_64;
       # CLANGARM64 clang + gcc-compat wrappers on ARM64, where
-      # no GCC port exists) plus unzip. The compiler itself is
-      # the official release binary fetched below.
+      # no GCC port exists) plus unzip/curl for fetching the
+      # compiler archive (the MSYS2 shell's minimal PATH has
+      # no gh.exe; fetch-xphage.sh falls back to curl + the
+      # GitHub API, still checksum-verified). The compiler
+      # itself is the official release binary fetched below.
       - name: Set up MSYS2 (UCRT64 g++, Windows x86_64)
         if: matrix.msystem == 'UCRT64'
         uses: msys2/setup-msys2@v2
@@ -153,6 +172,7 @@ jobs:
           install: >-
             mingw-w64-ucrt-x86_64-gcc
             unzip
+            curl
       - name: Set up MSYS2 (CLANGARM64 g++, Windows ARM64)
         if: matrix.msystem == 'CLANGARM64'
         uses: msys2/setup-msys2@v2
@@ -164,12 +184,19 @@ jobs:
             mingw-w64-clang-aarch64-clang
             mingw-w64-clang-aarch64-gcc-compat
             unzip
+            curl
       - name: Fetch latest XPhage release, build xpm.exe, bundle DLLs
         shell: msys2 {0}
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -eu
+          set -o pipefail
+          echo "MSYSTEM=${MSYSTEM:-?} PATH=$PATH"
+          for t in gh curl unzip sha256sum cygpath ldd; do
+            echo "tool $t: $(command -v $t || echo MISSING)"
+          done
+          set -x
           sh scripts/fetch-xphage.sh "${{ matrix.triple }}" "$PWD/xphage-home"
           HOME_U="$PWD/xphage-home"
           # Native exes get Windows-spelling paths via env/argv;
@@ -186,14 +213,31 @@ jobs:
             "$L/core/core.xh" "$L/string/string.xh" "$L/io/io.xh" \
             "$L/os/os.xh" "$L/collections/collections.xh" \
             "$R/src/util.xh" "$R/src/toml.xh" "$R/src/main.xp"
+          ls -la
+          if [ ! -f a.out.exe ]; then
+            echo "ERROR: compiler produced no a.out.exe (see ls above)" >&2
+            exit 1
+          fi
           mv a.out.exe ../bin/xpm.exe
           cd ..
           # xpm.exe links the MinGW runtime dynamically; bundle
           # the DLLs it needs next to it, exactly as the XPhage
           # release archives do, so it runs with no MSYS2 on PATH.
+          ldd bin/xpm.exe || true
+          # Bundle every DLL resolved from the MSYS2 tree
+          # (the msystem prefix, or /usr/bin for MSYS-runtime
+          # DLLs); system DLLs under /c/Windows stay unbundled.
           ldd bin/xpm.exe \
-            | awk -v p="${{ matrix.msys_prefix }}/bin/" 'index($3, p) == 1 {print $3}' \
+            | awk -v p="${{ matrix.msys_prefix }}/bin/" \
+                'index($3, p) == 1 || index($3, "/usr/bin/") == 1 {print $3}' \
             | sort -u | while read -r dll; do cp -v "$dll" bin/; done
+          ls -la bin/
+          # Fail loud here, with ldd output above, rather
+          # than in the no-MSYS2-on-PATH smoke step.
+          if ldd bin/xpm.exe | grep -i "not found"; then
+            echo "ERROR: unresolved DLLs after bundling" >&2
+            exit 1
+          fi
           ls bin/
           {
             echo "XPHAGE_HOME=$(cygpath -w "$HOME_U")"

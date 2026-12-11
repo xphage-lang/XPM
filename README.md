@@ -37,6 +37,24 @@ depends on the website: it reads the index as a git repository.)
 
 ## Install / build
 
+One command installs xpm **and** the XPhage compiler it needs
+(latest official releases, SHA-256 verified):
+
+```sh
+curl -sSf https://raw.githubusercontent.com/xphage-lang/XPM/main/scripts/install.sh | sh
+```
+
+Windows (PowerShell):
+
+```powershell
+irm https://raw.githubusercontent.com/xphage-lang/XPM/main/scripts/install.ps1 | iex
+```
+
+Both install into `~/.xphage/bin` (one PATH entry covers `xphage`,
+`xpm` and `xforge`); pass `--no-compiler` / `-NoCompiler` for the
+tool only.
+
+
 Download the archive for your platform from the
 [latest XPM release](https://github.com/xphage-lang/XPM/releases/latest)
 (Linux x86_64/ARM64, macOS arm64/x86_64, Windows x86_64/ARM64),

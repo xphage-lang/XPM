@@ -318,8 +318,9 @@ for want in 'trust_level = "verified"' 'keywords = ["yank"]' 'homepage = "https:
     fi
 done
 SPORE="${SPORE:-$HOME/workspace/spore/spore}"
-if [ -x "$SPORE" ]; then
-    expect_out "spore validate accepts the rewritten entry" "0 error(s)" "$SPORE" validate "$TMP/yankindex"
+if [ -f "$SPORE" ]; then
+    # Via sh: a fresh checkout may not carry the +x bit.
+    expect_out "spore validate accepts the rewritten entry" "0 error(s)" sh "$SPORE" validate "$TMP/yankindex"
 else
     say_fail "spore validator available at $SPORE"
 fi
