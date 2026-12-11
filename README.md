@@ -50,6 +50,11 @@ Windows (PowerShell):
 irm https://raw.githubusercontent.com/xphage-lang/XPM/main/scripts/install.ps1 | iex
 ```
 
+XPM is also a **component of xforge**, the unified installer
+(the rustup model): `xforge install` installs compiler + XPM
+together, `xforge update` refreshes both, and
+`xforge component add xpm` installs XPM on its own.
+
 Both install into `~/.xphage/bin` (one PATH entry covers `xphage`,
 `xpm` and `xforge`); pass `--no-compiler` / `-NoCompiler` for the
 tool only.
@@ -233,7 +238,7 @@ description = "My XPhage application"
 authors     = ["Your Name"]
 license     = "MIT"
 edition     = "2025"
-repository  = "https://github.com/you/my-app"   # used by publish
+repository  = "https://gitlab.com/you/my-app"   # any git host: GitHub, GitLab, Codeberg/Gitea, self-hosted; https/ssh/git/scp-style URLs all work
 keywords    = ["cli"]                            # shown on the Spore site
 # homepage  = "https://example.com/my-app"       # shown on the Spore site
 # publisher = "your-team"                        # defaults to authors[0]
@@ -249,7 +254,7 @@ entry = "src/main.xp"        # binary projects (default)
 path  = "src/lib.xh"         # library packages (default)
 
 [registries]
-default = "https://github.com/xphage-lang/Spore"
+default = "https://github.com/xphage-lang/Spore"   # or any git URL / local path for a private or self-hosted index
 ```
 
 The name is the spec's own: **`xpm.toml`**. (An earlier XPM draft used
