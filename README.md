@@ -135,8 +135,12 @@ Global options: `--backend=transpiler|llvm|xil`, `--index=<location>`,
 While dependencies resolve, XPM prints cargo-style progress lines
 to stderr — `Fetching from Spore registry`, `Downloading <name>
 v<version>`, `Verifying checksum for <name> v<version>` — so a
-slow fetch never looks like a hang. Stdout stays clean for
-scripts, and `XPM_QUIET=1` silences the progress lines.
+slow fetch never looks like a hang. `xpm build`, `xpm run` and
+`xpm check` likewise print `Compiling <name> v<version> (<root>)`
+before the compiler runs and `Finished in <elapsed>` after it
+(`xpm run` adds `Running <binary>` before executing). Stdout
+stays clean for scripts, and `XPM_QUIET=1` silences the progress
+lines.
 
 In `xpm.toml`, dependencies are written as:
 
