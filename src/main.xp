@@ -1270,13 +1270,16 @@ pulse cmd_new(name: str, lib: bool) -> void {
 // ---------- commands: build / run / check ----------
 
 pulse build_project(root: str, man: ref PkgManifest, index_flag: str, backend: str) -> str {
+    atom start_ms = os_time_ms()
     atom deps = ensure_resolved(root, man, index_flag)
     atom staging = path_join(root, "target")
+    status("Compiling", f"{man.name} v{man.version} ({root})")
     atom produced = compile_project(root, man, deps, staging, backend)
     atom dest = path_join(staging, man.name + exe_suffix())
     if produced != dest {
         if mv_path(produced, dest) != 0 { die(f"cannot move built binary to {dest}") }
     }
+    status("Finished", f"in {elapsed_str(start_ms)}")
     return dest
 }
 
@@ -1291,6 +1294,7 @@ pulse cmd_run(index_flag: str, backend: str, prog_args: ref Vec<str>) -> void {
     atom root = find_root()
     atom man = manifest_load(root)
     atom dest = build_project(root, man, index_flag, backend)
+    status("Running", dest)
     shadow cmd = sh_quote(dest)
     shadow i = 0
     while i < prog_args.len() {
@@ -1302,9 +1306,11 @@ pulse cmd_run(index_flag: str, backend: str, prog_args: ref Vec<str>) -> void {
 }
 
 pulse cmd_check(index_flag: str, backend: str) -> void {
+    atom start_ms = os_time_ms()
     atom root = find_root()
     atom man = manifest_load(root)
     atom deps = ensure_resolved(root, man, index_flag)
+    status("Compiling", f"{man.name} v{man.version} ({root})")
     atom staging = path_join(io_temp_dir(), f"xpm-check-{os_pid()}")
     if io_is_file(path_join(root, man.entry)) {
         compile_project(root, man, deps, staging, backend)
@@ -1333,6 +1339,7 @@ pulse cmd_check(index_flag: str, backend: str) -> void {
     }
     remove_link(path_join(staging, "xprt"))
     rm_rf(staging)
+    status("Finished", f"in {elapsed_str(start_ms)}")
     beam f"check OK: {man.name} compiles"
 }
 
@@ -1734,7 +1741,7 @@ pulse usage_text() -> str {
     t = t + "  --tag=<tag>            (add) git tag to pin\n\n"
     t = t + "Environment: XPHAGE_HOME (compiler tree), XPM_XPHAGE (compiler\n"
     t = t + "binary), XPM_INDEX (index location), XPM_CACHE_DIR (cache root),\n"
-    t = t + "XPM_QUIET=1 (silence Fetching/Downloading progress lines).\n"
+    t = t + "XPM_QUIET=1 (silence Fetching/Downloading/Compiling progress lines).\n"
     t = t + "Default index: https://github.com/xphage-lang/Spore\n"
     return t
 }
