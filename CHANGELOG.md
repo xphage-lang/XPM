@@ -32,6 +32,14 @@ external tool, discovered via `--compiler`, `$XPM_XPHAGE`,
 
 ### Added
 
+- Cargo-style progress lines on stderr while resolving
+  dependencies: `Fetching from Spore registry` when the index
+  is cloned or updated, `Downloading <name> v<version>` per
+  package fetched, and `Verifying checksum for <name>
+  v<version>` before the SHA-256 tree checksum is compared
+  against the index or `xpm.lock`. Stdout is unchanged;
+  `XPM_QUIET=1` silences the progress lines.
+
 - Any-git-platform URLs: scp-style `user@host:path` remotes
   (GitLab, Codeberg/Gitea, self-hosted) are recognised for
   direct git dependencies and index locations, not only
