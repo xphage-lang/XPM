@@ -289,7 +289,7 @@ if grep -qF 'version = "0.2.0"' "$YENTRY" && grep -qF 'yanked = true' "$YENTRY";
 else
     say_fail "entry lists 0.2.0 and keeps 0.1.0 yanked (entry: $(cat "$YENTRY"))"
 fi
-SPORE="$HOME/workspace/spore/spore"
+SPORE="${SPORE:-$HOME/workspace/spore/spore}"
 if [ -x "$SPORE" ]; then
     expect_out "spore validate accepts the rewritten entry" "0 error(s)" "$SPORE" validate "$TMP/yankindex"
 else

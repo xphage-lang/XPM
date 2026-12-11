@@ -41,6 +41,11 @@ jobs:
         with:
           repository: xphage-lang/XPhage
           path: xphage
+      - name: Check out the Spore registry (validator for e2e)
+        uses: actions/checkout@v5
+        with:
+          repository: xphage-lang/Spore
+          path: spore-repo
       - name: Build the seed compiler (transpiler backend)
         run: |
           make -C xphage
@@ -48,8 +53,9 @@ jobs:
       - name: Build xpm and run the e2e suite (offline)
         env:
           XPHAGE_HOME: ${{ github.workspace }}/xphage
+          SPORE: ${{ github.workspace }}/spore-repo/spore
         run: |
-          chmod +x ./xpm tests/run_e2e.sh
+          chmod +x ./xpm tests/run_e2e.sh "$SPORE"
           sh ./xpm version
           bash tests/run_e2e.sh
 
