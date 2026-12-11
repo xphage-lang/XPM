@@ -132,6 +132,12 @@ Global options: `--backend=transpiler|llvm|xil`, `--index=<location>`,
 | `xpm add <name>@<git-url>` | direct git dependency with an explicit name |
 | `xpm add <url> --tag=v1.0.0` | git dependency pinned to a tag |
 
+While dependencies resolve, XPM prints cargo-style progress lines
+to stderr — `Fetching from Spore registry`, `Downloading <name>
+v<version>`, `Verifying checksum for <name> v<version>` — so a
+slow fetch never looks like a hang. Stdout stays clean for
+scripts, and `XPM_QUIET=1` silences the progress lines.
+
 In `xpm.toml`, dependencies are written as:
 
 ```toml
