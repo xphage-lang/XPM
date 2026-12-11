@@ -1,9 +1,0 @@
-~link net/http
-~link data/json
-
-/// Fetch JSON from a URL and parse it
-pulse fetch_json(url) {
-    atom res  = http_get(url)
-    atom data = json_parse(res.body)
-    data
-}

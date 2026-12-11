@@ -1,8 +1,0 @@
-[package]
-name    = "core-utils"
-version = "0.1.0"
-edition = "2025"
-
-[dependencies]
-data-json   = "^2.0"
-data-string = "^1.0"

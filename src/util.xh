@@ -1,0 +1,292 @@
+// ============================================================
+// XPM -- util.xh: shell, git, version and misc helpers.
+//
+// XPM is written in XPhage itself. The stdlib process primitive
+// is os_exec (shell command, exit code, output INHERITED -- see
+// library/os). Output capture therefore uses the standard idiom
+// for system()-style APIs: redirect the command's output to a
+// temp file and read the file back. That is deliberate, not a
+// workaround for a missing feature: os_exec's contract is
+// documented as "inherited, not captured".
+// ============================================================
+
+~link "io"
+~link "os"
+~link "string"
+~link "collections"
+
+// ---- errors -------------------------------------------------
+
+// Print an error and exit nonzero. Never returns in practice
+// (os_exit terminates the process).
+pulse die(msg: str) -> void {
+    eprintln(f"xpm: error: {msg}")
+    os_exit(1)
+}
+
+pulse warn(msg: str) -> void {
+    eprintln(f"xpm: warning: {msg}")
+}
+
+// ---- environment --------------------------------------------
+
+pulse env_or(key: str, fallback: str) -> str {
+    shadow out = fallback
+    probe os_env_get(key) {
+        diverge Option.Some(v) -> { if v != "" { out = v } }
+        diverge Option.None -> { }
+    }
+    return out
+}
+
+// ---- shell --------------------------------------------------
+
+// Wrap s in single quotes for /bin/sh. Embedded single quotes use
+// the standard '\'' escape.
+pulse sh_quote(s: str) -> str {
+    return "'" + str_replace(s, "'", "'\\''") + "'"
+}
+
+forge ShRes {
+    code: int
+    out: str
+}
+
+// Run a shell command with output inherited (compiler errors and
+// build output reach the user verbatim). Returns the exit code.
+pulse sh_run(cmd: str) -> int {
+    return os_exec(cmd)
+}
+
+// Run a shell command capturing combined stdout+stderr.
+pulse sh_cap(cmd: str) -> ShRes {
+    atom tmp = path_join(io_temp_dir(), f"xpm-cap-{os_pid()}.txt")
+    atom full = cmd + " > " + sh_quote(tmp) + " 2>&1"
+    atom code = os_exec(full)
+    shadow out = ""
+    probe io_read(tmp) {
+        diverge Result.Ok(s) -> { out = s }
+        diverge Result.Err(e) -> { out = "" }
+    }
+    probe io_delete(tmp) {
+        diverge Result.Ok(b) -> { }
+        diverge Result.Err(e) -> { }
+    }
+    return spawn ShRes { code: code, out: out }
+}
+
+// Trimmed captured output of a command (for git queries etc.).
+pulse sh_out(cmd: str) -> str {
+    atom r = sh_cap(cmd)
+    return str_trim(r.out)
+}
+
+// Exit code of a command, output discarded.
+pulse sh_code(cmd: str) -> int {
+    atom r = sh_cap(cmd)
+    return r.code
+}
+
+// ---- files --------------------------------------------------
+
+pulse read_file_or(path: str, fallback: str) -> str {
+    shadow out = fallback
+    probe io_read(path) {
+        diverge Result.Ok(s) -> { out = s }
+        diverge Result.Err(e) -> { out = fallback }
+    }
+    return out
+}
+
+pulse must_read(path: str) -> str {
+    shadow out = ""
+    probe io_read(path) {
+        diverge Result.Ok(s) -> { out = s }
+        diverge Result.Err(e) -> { die(f"cannot read {path}: {e.message}") }
+    }
+    return out
+}
+
+pulse write_file(path: str, content: str) -> void {
+    probe io_write(path, content) {
+        diverge Result.Ok(n) -> { }
+        diverge Result.Err(e) -> { die(f"cannot write {path}: {e.message}") }
+    }
+}
+
+pulse ensure_dir(path: str) -> void {
+    if io_is_dir(path) { return }
+    probe io_mkdir_all(path) {
+        diverge Result.Ok(b) -> { }
+        diverge Result.Err(e) -> { die(f"cannot create directory {path}: {e.message}") }
+    }
+}
+
+// Absolute, normalized form of a possibly relative path.
+pulse abspath(p: str) -> str {
+    if str_starts_with(p, "/") { return path_normalize(p) }
+    shadow cwd = ""
+    probe os_cwd() {
+        diverge Result.Ok(c) -> { cwd = c }
+        diverge Result.Err(e) -> { die(f"cannot determine working directory: {e.message}") }
+    }
+    return path_normalize(path_join(cwd, p))
+}
+
+// ---- tree checksum ------------------------------------------
+//
+// XPM tree checksum v1 (the value stored as `sha256` in xpm.lock
+// and in Spore index entries):
+//
+//   cd <dir>
+//   find . -type f ! -path './.git/*' ! -path './target/*' \
+//          ! -name 'xpm.lock' -print0 \
+//     | LC_ALL=C sort -z | xargs -0 -r sha256sum | sha256sum
+//
+// i.e. sha256 of the sorted per-file sha256sum listing. The
+// stdlib `crypt` module is a declared-only stub (no working
+// SHA-256 in XPhage yet), so the digest itself is computed by
+// the system sha256sum(1) -- the same category of external tool
+// as git(1), which XPM also drives. The ALGORITHM is XPM's and
+// is stable: publish and verify use this exact pipeline.
+// Returns "" when the digest could not be computed.
+pulse tree_sha256(dir: str) -> str {
+    atom cmd = "cd " + sh_quote(dir)
+        + " && find . -type f ! -path './.git/*' ! -path './target/*' ! -name 'xpm.lock' -print0"
+        + " | LC_ALL=C sort -z | xargs -0 -r sha256sum | sha256sum"
+    atom out = sh_out(cmd)
+    if str_len(out) < 64 { return "" }
+    return str_slice(out, 0, 64)
+}
+
+// ---- git ----------------------------------------------------
+
+pulse git_available() -> bool {
+    return sh_code("git --version") == 0
+}
+
+// Run git in dir, capture output.
+pulse git_cap(dir: str, args: str) -> ShRes {
+    return sh_cap("git -C " + sh_quote(dir) + " " + args)
+}
+
+// Trimmed stdout of a git command in dir ("" on failure).
+pulse git_out(dir: str, args: str) -> str {
+    atom r = git_cap(dir, args)
+    if r.code != 0 { return "" }
+    return str_trim(r.out)
+}
+
+pulse git_is_repo(dir: str) -> bool {
+    return git_out(dir, "rev-parse --git-dir") != ""
+}
+
+// HEAD commit of the repo at dir, or "".
+pulse git_head(dir: str) -> str {
+    return git_out(dir, "rev-parse HEAD")
+}
+
+// True when the working tree at dir has uncommitted changes
+// (modified, staged or untracked files).
+pulse git_dirty(dir: str) -> bool {
+    return git_out(dir, "status --porcelain") != ""
+}
+
+// ---- versions -----------------------------------------------
+//
+// Versions are dotted numerics ("1", "1.0", "1.0.3", optional
+// leading "v"). Missing components are 0. Anything after a '-'
+// or '+' is ignored for comparison (pre-release/build metadata
+// is not modelled in v0.1.0).
+
+forge VNum {
+    a: int
+    b: int
+    c: int
+}
+
+pulse ver_parse(s0: str) -> VNum {
+    shadow s = str_trim(s0)
+    if str_starts_with(s, "v") { s = str_slice_from(s, 1) }
+    atom dash = str_find(s, "-")
+    if dash >= 0 { s = str_slice_to(s, dash) }
+    atom plus = str_find(s, "+")
+    if plus >= 0 { s = str_slice_to(s, plus) }
+    atom parts = str_split(s, ".")
+    shadow nums: Vec<int> = spawn Vec<int> { }
+    shadow i = 0
+    while i < parts.len() && i < 3 {
+        shadow n = 0
+        probe str_parse_int(str_trim(parts.get(i))) {
+            diverge Result.Ok(v) -> { n = v }
+            diverge Result.Err(m) -> { n = 0 }
+        }
+        nums.push(n)
+        i += 1
+    }
+    while nums.len() < 3 { nums.push(0) }
+    return spawn VNum { a: nums.get(0), b: nums.get(1), c: nums.get(2) }
+}
+
+pulse ver_cmp(x: ref VNum, y: ref VNum) -> int {
+    if x.a != y.a { if x.a < y.a { return 0 - 1 } return 1 }
+    if x.b != y.b { if x.b < y.b { return 0 - 1 } return 1 }
+    if x.c != y.c { if x.c < y.c { return 0 - 1 } return 1 }
+    return 0
+}
+
+// True when version v satisfies a minimum-version requirement
+// (MVS semantics: requirements are minimums). `exact` pins it.
+pulse ver_satisfies(v: str, req: str, exact: bool) -> bool {
+    atom vv = ver_parse(v)
+    atom rr = ver_parse(req)
+    if exact { return ver_cmp(vv, rr) == 0 }
+    return ver_cmp(vv, rr) >= 0
+}
+
+pulse ver_str(v: ref VNum) -> str {
+    return f"{v.a}.{v.b}.{v.c}"
+}
+
+// ---- string lists -------------------------------------------
+
+// Insertion sort of a Vec<str> (byte-wise). Small inputs only --
+// dependency file lists and key sets.
+pulse sort_strs(v: ref Vec<str>) -> Vec<str> {
+    atom out: Vec<str> = spawn Vec<str> { }
+    shadow i = 0
+    while i < v.len() {
+        out.push(v.get(i))
+        i += 1
+    }
+    shadow a = 1
+    while a < out.len() {
+        atom key = out.get(a)
+        shadow b = a - 1
+        shadow done = false
+        while b >= 0 && !done {
+            if out.get(b) > key {
+                out.set(b + 1, out.get(b))
+                b -= 1
+            } else {
+                done = true
+            }
+        }
+        out.set(b + 1, key)
+        a += 1
+    }
+    return out
+}
+
+pulse strs_contains(v: ref Vec<str>, s: str) -> bool {
+    shadow i = 0
+    while i < v.len() {
+        if v.get(i) == s { return true }
+        i += 1
+    }
+    return false
+}
+
+pulse strs_join(v: ref Vec<str>, sep: str) -> str {
+    return str_join(v, sep)
+}

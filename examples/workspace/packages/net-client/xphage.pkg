@@ -1,9 +1,0 @@
-[package]
-name    = "net-client"
-version = "0.1.0"
-edition = "2025"
-
-[dependencies]
-net-http    = "^1.2"
-data-json   = "^2.0"
-core-utils  = { path = "../core-utils" }

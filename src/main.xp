@@ -1,0 +1,1673 @@
+// ============================================================
+// XPM -- the XPhage package manager (v0.1.0).
+//
+// Written in XPhage itself (dogfooding): file/process work is
+// all the stdlib io/os modules, driven through util.xh; TOML is
+// parsed by toml.xh. Design follows the XPhage ecosystem
+// specification (XPM/Spore sections): git-based distribution,
+// one-TOML-per-package sparse index, Minimal Version Selection,
+// xpm.lock pinning exact commits + sha256 tree checksums.
+//
+// Substitutions forced by what exists today (see README):
+//   * The manifest is xpm.toml, exactly as the ecosystem
+//     specification names it. (An earlier draft of XPM used
+//     XPhage.toml; that name is still READ as a legacy alias,
+//     but xpm.toml is the only name ever written.)
+//   * No custom domain exists. The default registry is the
+//     xphage-lang/Spore git repository on GitHub (hosting plan:
+//     github.com/xphage-lang -- repos XPhage, XPM, Spore,
+//     xforge; web content via GitHub Pages at
+//     xphage-lang.github.io/<repo>, no custom domain). The
+//     index location is a local directory, a file:// path, or
+//     a git repository cloned into the cache, and is always
+//     overridable via XPM_INDEX / --index / config.
+//   * Ed25519 signing is not implemented (no working crypto in
+//     the stdlib yet); checksums are mandatory, signatures are
+//     a documented not-yet item and are simply absent.
+//   * Publish writes the index entry into a local index working
+//     copy instead of opening a hosted pull request.
+// ============================================================
+
+~link "io"
+~link "os"
+~link "string"
+~link "collections"
+
+// ---------- model ----------
+
+forge DepReq {
+    name: str
+    minver: str
+    exact: bool
+    latest: bool
+    git: str
+    tag: str
+    rev: str
+    path: str
+    registry: str
+    base: str
+}
+
+forge PkgManifest {
+    name: str
+    version: str
+    description: str
+    license: str
+    edition: str
+    repository: str
+    authors: Vec<str>
+    entry: str
+    lib: str
+    deps: Vec<DepReq>
+    registries: Map<str, str>
+}
+
+forge IdxVer {
+    version: str
+    tag: str
+    commit: str
+    docs_commit: str
+    sha256: str
+    xphage_min: str
+    yanked: bool
+    yanked_reason: str
+}
+
+forge IdxEntry {
+    name: str
+    description: str
+    repository: str
+    license: str
+    publisher: str
+    versions: Vec<IdxVer>
+}
+
+forge Resolved {
+    name: str
+    version: str
+    source: str
+    commit: str
+    sha256: str
+    dir: str
+}
+
+forge Ctx {
+    cache: str
+    index_loc: str
+    index_raw: str
+    selected: Map<str, Resolved>
+    reqmin: Map<str, str>
+    expanded: Map<str, bool>
+    graph: Map<str, Vec<str>>
+}
+
+forge LockPkg {
+    name: str
+    version: str
+    source: str
+    commit: str
+    sha256: str
+}
+
+// ---------- small helpers ----------
+
+pulse opt_or(o: Option<str>, fallback: str) -> str {
+    shadow out = fallback
+    probe o {
+        diverge Option.Some(v) -> { out = v }
+        diverge Option.None -> { }
+    }
+    return out
+}
+
+pulse dep_new(name: str) -> DepReq {
+    return spawn DepReq {
+        name: name, minver: "0.0.0", exact: false, latest: false,
+        git: "", tag: "", rev: "", path: "", registry: "", base: ""
+    }
+}
+
+pulse is_name_char(ch: str) -> bool {
+    if ch >= "a" && ch <= "z" { return true }
+    if ch >= "0" && ch <= "9" { return true }
+    return ch == "-" || ch == "_"
+}
+
+pulse valid_pkg_name(name: str) -> bool {
+    if name == "" { return false }
+    atom first = name.slice(0, 1)
+    if first < "a" || first > "z" { return false }
+    shadow i = 0
+    while i < name.len() {
+        if !is_name_char(name.slice(i, i + 1)) { return false }
+        i += 1
+    }
+    return true
+}
+
+// ---------- manifest ----------
+
+pulse manifest_path(dir: str) -> str {
+    atom a = path_join(dir, "xpm.toml")
+    if io_is_file(a) { return a }
+    atom b = path_join(dir, "XPhage.toml")
+    if io_is_file(b) { return b }
+    return ""
+}
+
+// Find the project root: the nearest directory at or above cwd
+// containing a manifest.
+pulse find_root() -> str {
+    shadow dir = ""
+    probe os_cwd() {
+        diverge Result.Ok(c) -> { dir = c }
+        diverge Result.Err(e) -> { die(f"cannot determine working directory: {e.message}") }
+    }
+    shadow guard = 0
+    while guard < 200 {
+        if manifest_path(dir) != "" { return dir }
+        atom parent = path_dirname(dir)
+        if parent == dir || parent == "" { die("no xpm.toml found in this or any parent directory (run `xpm new <name>` to create a project)") }
+        dir = parent
+        guard += 1
+    }
+    die("no xpm.toml found")
+    return ""
+}
+
+pulse manifest_load(dir: str) -> PkgManifest {
+    atom mp = manifest_path(dir)
+    if mp == "" { die(f"no xpm.toml in {dir}") }
+    atom doc = toml_parse(must_read(mp))
+    atom authors = toml_arr(doc, "package", "authors")
+    if authors.len() == 0 {
+        atom single = toml_str_or(doc, "package", "author", "")
+        if single != "" { authors.push(single) }
+    }
+    atom regs: Map<str, str> = spawn Map<str, str> { }
+    atom reg_keys = toml_keys(doc, "registries")
+    shadow ri = 0
+    while ri < reg_keys.len() {
+        atom rk = reg_keys.get(ri)
+        regs.set(rk, toml_str_or(doc, "registries", rk, ""))
+        ri += 1
+    }
+    atom deps: Vec<DepReq> = spawn Vec<DepReq> { }
+    atom dep_names = toml_keys(doc, "dependencies")
+    shadow di = 0
+    while di < dep_names.len() {
+        atom dn = dep_names.get(di)
+        atom req = dep_new(dn)
+        req.base = dir
+        shadow raw = ""
+        probe toml_raw(doc, "dependencies", dn) {
+            diverge Option.Some(r) -> { raw = r }
+            diverge Option.None -> { }
+        }
+        if str_starts_with(str_trim(raw), "{") {
+            req.git = opt_or(tv_inline_str(raw, "git"), "")
+            req.tag = opt_or(tv_inline_str(raw, "tag"), "")
+            req.rev = opt_or(tv_inline_str(raw, "rev"), "")
+            req.path = opt_or(tv_inline_str(raw, "path"), "")
+            req.registry = opt_or(tv_inline_str(raw, "registry"), "")
+            atom v = opt_or(tv_inline_str(raw, "version"), "")
+            if v != "" { req.minver = v }
+        } else {
+            atom v = tv_unquote(raw)
+            if str_starts_with(v, "=") {
+                req.exact = true
+                req.minver = str_trim(str_slice_from(v, 1))
+            } elif v != "" {
+                req.minver = v
+            }
+        }
+        deps.push(req)
+        di += 1
+    }
+    return spawn PkgManifest {
+        name: toml_str_or(doc, "package", "name", ""),
+        version: toml_str_or(doc, "package", "version", "0.1.0"),
+        description: toml_str_or(doc, "package", "description", ""),
+        license: toml_str_or(doc, "package", "license", ""),
+        edition: toml_str_or(doc, "package", "edition", "2025"),
+        repository: toml_str_or(doc, "package", "repository", ""),
+        authors: authors,
+        entry: toml_str_or(doc, "build", "entry", "src/main.xp"),
+        lib: toml_str_or(doc, "lib", "path", "src/lib.xh"),
+        deps: deps,
+        registries: regs
+    }
+}
+
+// ---------- config / index ----------
+
+pulse cache_dir() -> str {
+    atom c = env_or("XPM_CACHE_DIR", "")
+    if c != "" { return c }
+    shadow home = ""
+    probe os_home_dir() {
+        diverge Option.Some(h) -> { home = h }
+        diverge Option.None -> { die("cannot determine home directory (set XPM_CACHE_DIR)") }
+    }
+    return path_join(path_join(home, ".cache"), "xpm")
+}
+
+// The default Spore index: the registry git repository under
+// the xphage-lang GitHub organisation (hosting plan -- see the
+// XPM README). Always overridable; the test suite never uses
+// it (tests point XPM_INDEX at local file:// indexes).
+pulse default_index() -> str {
+    return "https://github.com/xphage-lang/Spore"
+}
+
+// The configured index location string, before resolution:
+// --index flag > $XPM_INDEX > user config file > the project's
+// [registries] default > the default Spore index.
+pulse index_loc_raw(flag: str, man: ref PkgManifest) -> str {
+    if flag != "" { return flag }
+    atom e = env_or("XPM_INDEX", "")
+    if e != "" { return e }
+    shadow cfg_dir = ""
+    probe os_config_dir() {
+        diverge Option.Some(d) -> { cfg_dir = d }
+        diverge Option.None -> { }
+    }
+    if cfg_dir != "" {
+        atom cf = path_join(path_join(cfg_dir, "xpm"), "config.toml")
+        if io_is_file(cf) {
+            atom doc = toml_parse(must_read(cf))
+            atom v = toml_str_or(doc, "", "index", "")
+            if v != "" { return v }
+            atom v2 = toml_str_or(doc, "registry", "index", "")
+            if v2 != "" { return v2 }
+        }
+    }
+    if man.registries.has("default") { return man.registries.get("default") }
+    return default_index()
+}
+
+pulse sanitize(s: str) -> str {
+    shadow out = ""
+    shadow i = 0
+    while i < s.len() {
+        atom ch = s.slice(i, i + 1)
+        if is_name_char(ch) || (ch >= "A" && ch <= "Z") || ch == "." {
+            out = out + ch
+        } else {
+            out = out + "-"
+        }
+        i += 1
+    }
+    return out
+}
+
+// Resolve an index location to a local directory containing
+// packages/<name>.toml. Local paths and file:// URLs are used
+// as-is; git URLs are cloned (and fast-forwarded) in the cache.
+pulse index_dir(loc: str) -> str {
+    if loc == "" {
+        die("no Spore index configured: set XPM_INDEX, pass --index <dir>, add index = \"...\" to ~/.config/xpm/config.toml, or set [registries] default in xpm.toml")
+    }
+    if str_starts_with(loc, "file://") {
+        atom p = str_slice_from(loc, 7)
+        if io_is_dir(p) { return abspath(p) }
+        die(f"index directory not found: {p}")
+    }
+    if io_is_dir(loc) { return abspath(loc) }
+    if str_contains(loc, "://") || str_starts_with(loc, "git@") {
+        if !git_available() { die("git is required to fetch the index") }
+        atom dest = path_join(path_join(cache_dir(), "index"), sanitize(loc))
+        if io_is_dir(dest) {
+            git_cap(dest, "pull --ff-only --quiet")
+            return dest
+        }
+        ensure_dir(path_join(cache_dir(), "index"))
+        atom r = sh_cap("git clone --quiet " + sh_quote(loc) + " " + sh_quote(dest))
+        if r.code != 0 { die(f"cannot clone index {loc}:\n{r.out}") }
+        return dest
+    }
+    die(f"index location is not a directory: {loc}")
+    return ""
+}
+
+pulse index_load_entry(idir: str, name: str) -> IdxEntry {
+    atom f = path_join(path_join(idir, "packages"), name + ".toml")
+    if !io_is_file(f) {
+        die(f"package '{name}' not found in index {idir} (expected {f})")
+    }
+    atom text = must_read(f)
+    atom blocks = toml_blocks(text, "versions")
+    atom pre = toml_parse(blocks.get(0))
+    atom versions: Vec<IdxVer> = spawn Vec<IdxVer> { }
+    shadow bi = 1
+    while bi < blocks.len() {
+        atom bd = toml_parse(blocks.get(bi))
+        versions.push(spawn IdxVer {
+            version: toml_str_or(bd, "", "version", ""),
+            tag: toml_str_or(bd, "", "tag", ""),
+            commit: toml_str_or(bd, "", "commit", ""),
+            docs_commit: toml_str_or(bd, "", "docs_commit", ""),
+            sha256: toml_str_or(bd, "", "sha256", ""),
+            xphage_min: toml_str_or(bd, "", "xphage_min", ""),
+            yanked: toml_bool_or(bd, "", "yanked", false),
+            yanked_reason: toml_str_or(bd, "", "yanked_reason", "")
+        })
+        bi += 1
+    }
+    return spawn IdxEntry {
+        name: toml_str_or(pre, "package", "name", name),
+        description: toml_str_or(pre, "package", "description", ""),
+        repository: toml_str_or(pre, "package", "repository", ""),
+        license: toml_str_or(pre, "package", "license", ""),
+        publisher: toml_str_or(pre, "package", "publisher", ""),
+        versions: versions
+    }
+}
+
+// ---------- fetching ----------
+
+// Clone `url` at `gitref` (tag/branch/commit; "" = HEAD) into the
+// package cache. Returns the checkout directory; the resolved
+// commit is written to `commit_out` via the return forge.
+forge FetchRes {
+    dir: str
+    commit: str
+}
+
+pulse fetch_git(url: str, gitref: str, name: str) -> FetchRes {
+    if !git_available() { die("git is required to fetch packages") }
+    atom cache = cache_dir()
+    atom tmpdir = path_join(cache, "tmp")
+    ensure_dir(tmpdir)
+    ensure_dir(path_join(cache, "pkg"))
+    atom tmp = path_join(tmpdir, f"clone-{os_pid()}-{name}")
+    atom r = sh_cap("git clone --quiet " + sh_quote(url) + " " + sh_quote(tmp))
+    if r.code != 0 { die(f"cannot clone {url}:\n{r.out}") }
+    if gitref != "" {
+        atom co = git_cap(tmp, "checkout --quiet " + sh_quote(gitref))
+        if co.code != 0 {
+            sh_run("rm -rf " + sh_quote(tmp))
+            die(f"cannot check out {gitref} in {url}:\n{co.out}")
+        }
+    }
+    atom commit = git_head(tmp)
+    if commit == "" {
+        sh_run("rm -rf " + sh_quote(tmp))
+        die(f"cannot determine HEAD commit of {url}")
+    }
+    atom final = path_join(path_join(cache, "pkg"), name + "@" + commit)
+    if io_is_dir(final) {
+        sh_run("rm -rf " + sh_quote(tmp))
+    } else {
+        atom mv = sh_run("mv " + sh_quote(tmp) + " " + sh_quote(final))
+        if mv != 0 { die(f"cannot move clone into cache at {final}") }
+    }
+    return spawn FetchRes { dir: final, commit: commit }
+}
+
+// ---------- resolver (Minimal Version Selection) ----------
+//
+// Requirements are MINIMUM versions (spec section 13.7). The
+// resolver walks the requirement graph; for each package it
+// selects the highest of the requested minimums, then the
+// LOWEST index version that satisfies it -- never the latest
+// available (except for a bare `xpm add <name>`, which is
+// explicitly a "give me the current release" request and
+// records the resolved version as the requirement).
+
+pulse ctx_new(index_flag: str, man: ref PkgManifest) -> Ctx {
+    atom sel: Map<str, Resolved> = spawn Map<str, Resolved> { }
+    atom rm: Map<str, str> = spawn Map<str, str> { }
+    atom ex: Map<str, bool> = spawn Map<str, bool> { }
+    atom gr: Map<str, Vec<str>> = spawn Map<str, Vec<str>> { }
+    return spawn Ctx {
+        cache: cache_dir(),
+        index_loc: "",
+        index_raw: index_loc_raw(index_flag, man),
+        selected: sel, reqmin: rm, expanded: ex, graph: gr
+    }
+}
+
+pulse ctx_index(ctx: mut_ref Ctx) -> str {
+    if ctx.index_loc == "" { ctx.index_loc = index_dir(ctx.index_raw) }
+    return ctx.index_loc
+}
+
+// Record owner's dependencies in the graph and enqueue them.
+pulse expand(ctx: mut_ref Ctx, queue: mut_ref Vec<DepReq>, owner: str, man: ref PkgManifest, base: str) -> void {
+    atom names: Vec<str> = spawn Vec<str> { }
+    shadow i = 0
+    while i < man.deps.len() {
+        atom d = man.deps.get(i)
+        d.base = base
+        names.push(d.name)
+        queue.push(d)
+        i += 1
+    }
+    ctx.graph.set(owner, names)
+}
+
+pulse check_pkg_name(want: str, man: ref PkgManifest, where: str) -> void {
+    if man.name != "" && man.name != want {
+        die(f"package name mismatch: '{want}' was requested but the package at {where} calls itself '{man.name}'")
+    }
+}
+
+pulse resolve_path_dep(ctx: mut_ref Ctx, queue: mut_ref Vec<DepReq>, req: ref DepReq) -> void {
+    shadow dir = req.path
+    if !str_starts_with(dir, "/") { dir = abspath(path_join(req.base, dir)) }
+    if !io_is_dir(dir) { die(f"path dependency '{req.name}' not found: {dir}") }
+    atom man = manifest_load(dir)
+    check_pkg_name(req.name, man, dir)
+    atom key = req.name + "@" + man.version + "@" + dir
+    if ctx.expanded.has(key) { return }
+    atom sha = tree_sha256(dir)
+    if sha == "" { die(f"cannot compute tree checksum for {dir}") }
+    ctx.selected.set(req.name, spawn Resolved {
+        name: req.name, version: man.version, source: "path+" + dir,
+        commit: git_head(dir), sha256: sha, dir: dir
+    })
+    ctx.expanded.set(key, true)
+    expand(ctx, queue, req.name, man, dir)
+}
+
+pulse resolve_git_dep(ctx: mut_ref Ctx, queue: mut_ref Vec<DepReq>, req: ref DepReq) -> void {
+    if ctx.selected.has(req.name) {
+        atom sel = ctx.selected.get(req.name)
+        if sel.source == "git+" + req.git {
+            atom key = req.name + "@" + sel.version + "@" + sel.dir
+            if !ctx.expanded.has(key) {
+                atom man0 = manifest_load(sel.dir)
+                ctx.expanded.set(key, true)
+                expand(ctx, queue, req.name, man0, sel.dir)
+            }
+            return
+        }
+        die(f"conflicting sources for package '{req.name}': {sel.source} vs git+{req.git}")
+    }
+    shadow gitref = req.tag
+    if req.rev != "" { gitref = req.rev }
+    atom fr = fetch_git(req.git, gitref, req.name)
+    atom man = manifest_load(fr.dir)
+    check_pkg_name(req.name, man, req.git)
+    atom sha = tree_sha256(fr.dir)
+    if sha == "" { die(f"cannot compute tree checksum for {req.git}") }
+    ctx.selected.set(req.name, spawn Resolved {
+        name: req.name, version: man.version, source: "git+" + req.git,
+        commit: fr.commit, sha256: sha, dir: fr.dir
+    })
+    ctx.expanded.set(req.name + "@" + man.version + "@" + fr.dir, true)
+    expand(ctx, queue, req.name, man, fr.dir)
+}
+
+pulse resolve_index_dep(ctx: mut_ref Ctx, queue: mut_ref Vec<DepReq>, req: ref DepReq) -> void {
+    // Track the highest minimum requested so far (MVS).
+    if ctx.reqmin.has(req.name) {
+        atom cur = ctx.reqmin.get(req.name)
+        if ver_cmp(ver_parse(req.minver), ver_parse(cur)) > 0 {
+            ctx.reqmin.set(req.name, req.minver)
+        }
+    } else {
+        ctx.reqmin.set(req.name, req.minver)
+    }
+    atom need = ctx.reqmin.get(req.name)
+    if ctx.selected.has(req.name) {
+        atom sel = ctx.selected.get(req.name)
+        if !str_starts_with(sel.source, "registry+") {
+            die(f"conflicting sources for package '{req.name}': {sel.source} vs the index")
+        }
+        if ver_satisfies(sel.version, need, req.exact) {
+            atom key = req.name + "@" + sel.version + "@" + sel.dir
+            if !ctx.expanded.has(key) {
+                atom man0 = manifest_load(sel.dir)
+                ctx.expanded.set(key, true)
+                expand(ctx, queue, req.name, man0, sel.dir)
+            }
+            return
+        }
+    }
+    atom idir = ctx_index(ctx)
+    atom entry = index_load_entry(idir, req.name)
+    if entry.repository == "" {
+        die(f"index entry for '{req.name}' has no repository URL")
+    }
+    // Choose the lowest non-yanked version satisfying the
+    // requirement (highest for a bare `xpm add <name>`).
+    shadow chosen = ""
+    shadow ci = 0
+    while ci < entry.versions.len() {
+        atom iv = entry.versions.get(ci)
+        if !iv.yanked && iv.version != "" {
+            shadow ok = false
+            if req.exact {
+                ok = ver_cmp(ver_parse(iv.version), ver_parse(need)) == 0
+            } else {
+                ok = ver_cmp(ver_parse(iv.version), ver_parse(need)) >= 0
+            }
+            if ok {
+                if chosen == "" {
+                    chosen = iv.version
+                } elif req.latest {
+                    if ver_cmp(ver_parse(iv.version), ver_parse(chosen)) > 0 { chosen = iv.version }
+                } else {
+                    if ver_cmp(ver_parse(iv.version), ver_parse(chosen)) < 0 { chosen = iv.version }
+                }
+            }
+        }
+        ci += 1
+    }
+    if chosen == "" {
+        if req.exact {
+            die(f"index has no version of '{req.name}' exactly {need}")
+        }
+        die(f"index has no version of '{req.name}' satisfying >= {need}")
+    }
+    if ctx.selected.has(req.name) {
+        atom sel2 = ctx.selected.get(req.name)
+        if sel2.version == chosen {
+            atom key2 = req.name + "@" + chosen + "@" + sel2.dir
+            if !ctx.expanded.has(key2) {
+                atom man1 = manifest_load(sel2.dir)
+                ctx.expanded.set(key2, true)
+                expand(ctx, queue, req.name, man1, sel2.dir)
+            }
+            return
+        }
+    }
+    // Fetch the chosen version and verify it against the index.
+    shadow ivc = spawn IdxVer { version: "", tag: "", commit: "", docs_commit: "", sha256: "", xphage_min: "", yanked: false, yanked_reason: "" }
+    shadow vi = 0
+    while vi < entry.versions.len() {
+        if entry.versions.get(vi).version == chosen { ivc = entry.versions.get(vi) }
+        vi += 1
+    }
+    atom fr = fetch_git(entry.repository, ivc.commit, req.name)
+    if ivc.commit != "" && fr.commit != ivc.commit {
+        die(f"commit mismatch for '{req.name}': index pins {ivc.commit}, repository HEAD is {fr.commit}")
+    }
+    atom sha = tree_sha256(fr.dir)
+    if sha == "" { die(f"cannot compute tree checksum for '{req.name}'") }
+    if ivc.sha256 != "" && sha != ivc.sha256 {
+        die(f"checksum mismatch for '{req.name}' {chosen}: index records {ivc.sha256}, fetched tree hashes to {sha}")
+    }
+    atom man = manifest_load(fr.dir)
+    check_pkg_name(req.name, man, entry.repository)
+    if man.version != chosen {
+        warn(f"package '{req.name}': manifest version {man.version} differs from index version {chosen}; using the index version")
+    }
+    ctx.selected.set(req.name, spawn Resolved {
+        name: req.name, version: chosen, source: "registry+" + ctx.index_raw,
+        commit: fr.commit, sha256: sha, dir: fr.dir
+    })
+    ctx.expanded.set(req.name + "@" + chosen + "@" + fr.dir, true)
+    expand(ctx, queue, req.name, man, fr.dir)
+}
+
+pulse resolve_all(index_flag: str, man: ref PkgManifest, root: str) -> Ctx {
+    atom ctx = ctx_new(index_flag, man)
+    atom queue: Vec<DepReq> = spawn Vec<DepReq> { }
+    atom rootnames: Vec<str> = spawn Vec<str> { }
+    shadow i = 0
+    while i < man.deps.len() {
+        atom d = man.deps.get(i)
+        d.base = root
+        rootnames.push(d.name)
+        queue.push(d)
+        i += 1
+    }
+    ctx.graph.set("", rootnames)
+    shadow qi = 0
+    while qi < queue.len() {
+        if qi > 10000 { die("dependency resolution did not converge") }
+        atom req = queue.get(qi)
+        qi += 1
+        if req.path != "" {
+            resolve_path_dep(ctx, queue, req)
+        } elif req.git != "" {
+            resolve_git_dep(ctx, queue, req)
+        } else {
+            resolve_index_dep(ctx, queue, req)
+        }
+    }
+    return ctx
+}
+
+// Depth-first post-order over the dependency graph: every
+// package appears after the packages it depends on.
+pulse topo_visit(ctx: ref Ctx, name: str, visited: mut_ref Map<str, bool>, out: mut_ref Vec<str>) -> void {
+    if visited.has(name) { return }
+    visited.set(name, true)
+    if ctx.graph.has(name) {
+        atom deps = ctx.graph.get(name)
+        shadow i = 0
+        while i < deps.len() {
+            topo_visit(ctx, deps.get(i), visited, out)
+            i += 1
+        }
+    }
+    if ctx.selected.has(name) { out.push(name) }
+}
+
+pulse topo_order(ctx: ref Ctx) -> Vec<str> {
+    atom out: Vec<str> = spawn Vec<str> { }
+    atom visited: Map<str, bool> = spawn Map<str, bool> { }
+    if ctx.graph.has("") {
+        atom roots = ctx.graph.get("")
+        shadow i = 0
+        while i < roots.len() {
+            topo_visit(ctx, roots.get(i), visited, out)
+            i += 1
+        }
+    }
+    return out
+}
+
+// ---------- lockfile ----------
+
+pulse write_lock(root: str, ctx: ref Ctx, order: ref Vec<str>) -> void {
+    shadow text = "# Auto-generated by xpm. Commit this file for reproducible builds.\n"
+    text = text + "# It pins every dependency to an exact commit and sha256 tree checksum.\n"
+    shadow i = 0
+    while i < order.len() {
+        atom r = ctx.selected.get(order.get(i))
+        text = text + "\n[[package]]\n"
+        text = text + "name = " + toml_quote(r.name) + "\n"
+        text = text + "version = " + toml_quote(r.version) + "\n"
+        text = text + "source = " + toml_quote(r.source) + "\n"
+        text = text + "commit = " + toml_quote(r.commit) + "\n"
+        text = text + "sha256 = " + toml_quote(r.sha256) + "\n"
+        i += 1
+    }
+    write_file(path_join(root, "xpm.lock"), text)
+}
+
+pulse read_lock(root: str) -> Vec<LockPkg> {
+    atom out: Vec<LockPkg> = spawn Vec<LockPkg> { }
+    atom f = path_join(root, "xpm.lock")
+    if !io_is_file(f) { return out }
+    atom blocks = toml_blocks(must_read(f), "package")
+    shadow bi = 1
+    while bi < blocks.len() {
+        atom bd = toml_parse(blocks.get(bi))
+        out.push(spawn LockPkg {
+            name: toml_str_or(bd, "", "name", ""),
+            version: toml_str_or(bd, "", "version", ""),
+            source: toml_str_or(bd, "", "source", ""),
+            commit: toml_str_or(bd, "", "commit", ""),
+            sha256: toml_str_or(bd, "", "sha256", "")
+        })
+        bi += 1
+    }
+    return out
+}
+
+pulse lock_find(locks: ref Vec<LockPkg>, name: str) -> Option<LockPkg> {
+    shadow i = 0
+    while i < locks.len() {
+        if locks.get(i).name == name { return Option.Some(locks.get(i)) }
+        i += 1
+    }
+    return Option.None
+}
+
+// Does the existing lock still describe the manifest's direct
+// requirements? (Transitive entries are trusted once locked --
+// that is the lock's guarantee, spec 13.7.3.)
+pulse lock_satisfies(man: ref PkgManifest, locks: ref Vec<LockPkg>) -> bool {
+    shadow i = 0
+    while i < man.deps.len() {
+        atom req = man.deps.get(i)
+        shadow found = false
+        probe lock_find(locks, req.name) {
+            diverge Option.Some(lp) -> {
+                found = true
+                if req.path != "" {
+                    shadow dir = req.path
+                    if !str_starts_with(dir, "/") { dir = abspath(path_join(req.base, dir)) }
+                    if lp.source != "path+" + dir { found = false }
+                } elif req.git != "" {
+                    if lp.source != "git+" + req.git { found = false }
+                    if req.rev != "" && lp.commit != req.rev { found = false }
+                } else {
+                    if !str_starts_with(lp.source, "registry+") { found = false }
+                    if !ver_satisfies(lp.version, req.minver, req.exact) { found = false }
+                }
+            }
+            diverge Option.None -> { found = false }
+        }
+        if !found { return false }
+        i += 1
+    }
+    return true
+}
+
+// Make sure a locked package's checkout exists in the cache
+// (fetching and checksum-verifying it if not) and return its
+// Resolved record.
+pulse lockpkg_ensure(lp: ref LockPkg, index_flag: str, man: ref PkgManifest) -> Resolved {
+    if str_starts_with(lp.source, "path+") {
+        atom dir = str_slice_from(lp.source, 5)
+        if !io_is_dir(dir) { die(f"path dependency '{lp.name}' is missing: {dir}") }
+        return spawn Resolved {
+            name: lp.name, version: lp.version, source: lp.source,
+            commit: lp.commit, sha256: lp.sha256, dir: dir
+        }
+    }
+    atom cached = path_join(path_join(cache_dir(), "pkg"), lp.name + "@" + lp.commit)
+    if io_is_dir(cached) {
+        return spawn Resolved {
+            name: lp.name, version: lp.version, source: lp.source,
+            commit: lp.commit, sha256: lp.sha256, dir: cached
+        }
+    }
+    shadow url = ""
+    if str_starts_with(lp.source, "git+") {
+        url = str_slice_from(lp.source, 4)
+    } elif str_starts_with(lp.source, "registry+") {
+        atom raw = index_loc_raw(index_flag, man)
+        atom idir = index_dir(raw)
+        atom entry = index_load_entry(idir, lp.name)
+        url = entry.repository
+        if url == "" { die(f"index entry for '{lp.name}' has no repository URL") }
+    } else {
+        die(f"unknown source in xpm.lock for '{lp.name}': {lp.source}")
+    }
+    atom fr = fetch_git(url, lp.commit, lp.name)
+    atom sha = tree_sha256(fr.dir)
+    if lp.sha256 != "" && sha != lp.sha256 {
+        die(f"checksum mismatch for '{lp.name}': xpm.lock records {lp.sha256}, fetched tree hashes to {sha}")
+    }
+    return spawn Resolved {
+        name: lp.name, version: lp.version, source: lp.source,
+        commit: lp.commit, sha256: sha, dir: fr.dir
+    }
+}
+
+// The resolved dependency set for a project: from xpm.lock when
+// it still satisfies the manifest (fetching missing checkouts),
+// otherwise by full resolution, which rewrites the lock.
+pulse ensure_resolved(root: str, man: ref PkgManifest, index_flag: str) -> Vec<Resolved> {
+    atom locks = read_lock(root)
+    if lock_satisfies(man, locks) {
+        // Rebuild the dependency graph from the locked packages'
+        // own manifests so build order stays topological.
+        atom ctx = ctx_new(index_flag, man)
+        atom rootnames: Vec<str> = spawn Vec<str> { }
+        shadow i = 0
+        while i < man.deps.len() {
+            rootnames.push(man.deps.get(i).name)
+            i += 1
+        }
+        ctx.graph.set("", rootnames)
+        shadow li = 0
+        while li < locks.len() {
+            atom lp = locks.get(li)
+            atom r = lockpkg_ensure(lp, index_flag, man)
+            ctx.selected.set(r.name, r)
+            atom pman = manifest_load(r.dir)
+            atom names: Vec<str> = spawn Vec<str> { }
+            shadow di = 0
+            while di < pman.deps.len() {
+                names.push(pman.deps.get(di).name)
+                di += 1
+            }
+            ctx.graph.set(r.name, names)
+            li += 1
+        }
+        atom order = topo_order(ctx)
+        atom out: Vec<Resolved> = spawn Vec<Resolved> { }
+        shadow oi = 0
+        while oi < order.len() {
+            out.push(ctx.selected.get(order.get(oi)))
+            oi += 1
+        }
+        return out
+    }
+    atom ctx2 = resolve_all(index_flag, man, root)
+    atom order2 = topo_order(ctx2)
+    write_lock(root, ctx2, order2)
+    atom out2: Vec<Resolved> = spawn Vec<Resolved> { }
+    shadow oj = 0
+    while oj < order2.len() {
+        out2.push(ctx2.selected.get(order2.get(oj)))
+        oj += 1
+    }
+    return out2
+}
+
+// ---------- compiler bridge ----------
+
+pulse xphage_bin() -> str {
+    atom e = env_or("XPM_XPHAGE", "")
+    if e != "" {
+        if io_is_file(e) { return e }
+        die(f"XPM_XPHAGE points at a missing file: {e}")
+    }
+    atom home = env_or("XPHAGE_HOME", "")
+    if home != "" {
+        atom a = path_join(path_join(path_join(home, "build"), "llvm"), "xphage")
+        if io_is_file(a) { return a }
+        atom b = path_join(path_join(path_join(home, "build"), "std"), "xphage")
+        if io_is_file(b) { return b }
+    }
+    atom p = sh_out("command -v xphage")
+    if p != "" { return p }
+    die("cannot find the xphage compiler: set XPM_XPHAGE or XPHAGE_HOME (see the README in the xpm repository)")
+    return ""
+}
+
+pulse xphage_home(bin: str) -> str {
+    atom h = env_or("XPHAGE_HOME", "")
+    if h != "" { return h }
+    // <home>/build/<flavor>/xphage -> <home>
+    return path_dirname(path_dirname(path_dirname(bin)))
+}
+
+// Full paths of the entries of a directory (names joined back
+// onto the directory when the listing returns bare names).
+pulse list_dir_paths(dir: str) -> Vec<str> {
+    atom out: Vec<str> = spawn Vec<str> { }
+    probe io_list_dir(dir) {
+        diverge Result.Ok(names) -> {
+            shadow i = 0
+            while i < names.len() {
+                atom n = names.get(i)
+                if n != "" && n != "." && n != ".." {
+                    if str_starts_with(n, "/") {
+                        out.push(n)
+                    } else {
+                        out.push(path_join(dir, n))
+                    }
+                }
+                i += 1
+            }
+        }
+        diverge Result.Err(e) -> { }
+    }
+    return out
+}
+
+// The .xh files a dependency package contributes to a build:
+// every .xh in its src/, with the declared [lib] entry last so
+// helper files are merged before the module's own surface.
+pulse pkg_xh_files(r: ref Resolved) -> Vec<str> {
+    atom man = manifest_load(r.dir)
+    atom libabs = path_join(r.dir, man.lib)
+    atom files: Vec<str> = spawn Vec<str> { }
+    atom srcdir = path_join(r.dir, "src")
+    if io_is_dir(srcdir) {
+        atom raw_entries = list_dir_paths(srcdir)
+        atom entries = sort_strs(raw_entries)
+        shadow i = 0
+        while i < entries.len() {
+            atom p = entries.get(i)
+            if str_ends_with(p, ".xh") && p != libabs { files.push(p) }
+            i += 1
+        }
+    }
+    if io_is_file(libabs) {
+        files.push(libabs)
+    } elif files.len() == 0 {
+        die(f"package '{r.name}' has no library sources (expected {man.lib} or .xh files in src/)")
+    }
+    return files
+}
+
+// Compile the project: dependency .xh files (topological
+// order), the project's own src/*.xh, then the entry point.
+// The compiler runs in `staging` because its link step looks
+// for xprt/ relative to the working directory; XPM symlinks
+// the tree's xprt/ into the staging dir. Compiler output is
+// inherited, so errors reach the user verbatim.
+// The compiler's multi-file path (compile_multi) does not
+// resolve `~link "<stdlib>"` -- only the single-file paths do
+// (see the XPM README, "Known compiler limitation"). XPM
+// bridges this exactly the way the compiler's own resolver
+// does: it scans the sources for stdlib links and passes the
+// modules' .xh files explicitly, dependencies first.
+pulse is_stdlib_name(name: str) -> bool {
+    return name == "core" || name == "io" || name == "math"
+        || name == "string" || name == "collections" || name == "net"
+        || name == "os" || name == "crypt" || name == "ai"
+        || name == "solver" || name == "json"
+}
+
+// All `~link "name"` targets in a source file, in order.
+pulse scan_links(path: str) -> Vec<str> {
+    atom out: Vec<str> = spawn Vec<str> { }
+    atom lines = str_split_lines(read_file_or(path, ""))
+    shadow i = 0
+    while i < lines.len() {
+        atom t = str_trim(lines.get(i))
+        i += 1
+        if str_starts_with(t, "~link") {
+            atom q1 = str_find(t, "\"")
+            if q1 >= 0 {
+                atom rest = str_slice_from(t, q1 + 1)
+                atom q2 = str_find(rest, "\"")
+                if q2 > 0 { out.push(str_slice_to(rest, q2)) }
+            }
+        }
+    }
+    return out
+}
+
+pulse stdlib_visit(home: str, name: str, seen: mut_ref Map<str, bool>, out: mut_ref Vec<str>) -> void {
+    if seen.has(name) { return }
+    seen.set(name, true)
+    atom f = path_join(path_join(path_join(home, "library"), name), name + ".xh")
+    if !io_is_file(f) { die(f"stdlib module '{name}' not found at {f}") }
+    atom deps = scan_links(f)
+    shadow i = 0
+    while i < deps.len() {
+        if is_stdlib_name(deps.get(i)) {
+            stdlib_visit(home, deps.get(i), seen, out)
+        }
+        i += 1
+    }
+    out.push(f)
+}
+
+// The stdlib .xh files needed by a set of root sources,
+// dependencies first, deduplicated.
+pulse stdlib_files(home: str, roots: ref Vec<str>) -> Vec<str> {
+    atom out: Vec<str> = spawn Vec<str> { }
+    atom seen: Map<str, bool> = spawn Map<str, bool> { }
+    shadow i = 0
+    while i < roots.len() {
+        atom links = scan_links(roots.get(i))
+        shadow j = 0
+        while j < links.len() {
+            if is_stdlib_name(links.get(j)) {
+                stdlib_visit(home, links.get(j), seen, out)
+            }
+            j += 1
+        }
+        i += 1
+    }
+    return out
+}
+
+// Compile an explicit file list plus entry point into
+// `staging` and return the produced binary path.
+pulse compile_files(files: ref Vec<str>, entry: str, staging: str, backend: str) -> str {
+    atom bin = xphage_bin()
+    atom home = xphage_home(bin)
+    if !io_is_dir(path_join(home, "library")) {
+        die(f"XPHAGE_HOME ({home}) does not contain a library/ directory; XPM v0.1.0 expects a compiler source tree")
+    }
+    atom roots: Vec<str> = spawn Vec<str> { }
+    shadow ri = 0
+    while ri < files.len() {
+        roots.push(files.get(ri))
+        ri += 1
+    }
+    roots.push(entry)
+    atom std = stdlib_files(home, roots)
+    ensure_dir(staging)
+    atom xlink = path_join(staging, "xprt")
+    if !io_exists(xlink) {
+        atom rc = sh_run("ln -s " + sh_quote(path_join(home, "xprt")) + " " + sh_quote(xlink))
+        if rc != 0 { die(f"cannot stage the xprt runtime into {staging}") }
+    }
+    shadow cmd = "cd " + sh_quote(staging) + " && XPHAGE_HOME=" + sh_quote(home) + " " + sh_quote(bin) + " build "
+    if backend != "" { cmd = cmd + "--backend=" + backend + " " }
+    shadow si = 0
+    while si < std.len() {
+        cmd = cmd + sh_quote(std.get(si)) + " "
+        si += 1
+    }
+    shadow fi2 = 0
+    while fi2 < files.len() {
+        cmd = cmd + sh_quote(files.get(fi2)) + " "
+        fi2 += 1
+    }
+    cmd = cmd + sh_quote(entry)
+    atom rc2 = sh_run(cmd)
+    if rc2 != 0 { die("compilation failed (compiler output above)") }
+    atom out = path_join(staging, "a.out")
+    if !io_is_file(out) { die("compiler reported success but produced no binary") }
+    return out
+}
+
+pulse compile_project(root: str, man: ref PkgManifest, deps: ref Vec<Resolved>, staging: str, backend: str) -> str {
+    atom files: Vec<str> = spawn Vec<str> { }
+    shadow di = 0
+    while di < deps.len() {
+        atom pf = pkg_xh_files(deps.get(di))
+        shadow fi = 0
+        while fi < pf.len() {
+            files.push(pf.get(fi))
+            fi += 1
+        }
+        di += 1
+    }
+    atom srcdir = path_join(root, "src")
+    if io_is_dir(srcdir) {
+        atom raw_entries = list_dir_paths(srcdir)
+        atom entries = sort_strs(raw_entries)
+        shadow ei = 0
+        while ei < entries.len() {
+            if str_ends_with(entries.get(ei), ".xh") { files.push(entries.get(ei)) }
+            ei += 1
+        }
+    }
+    atom entry = path_join(root, man.entry)
+    if !io_is_file(entry) { die(f"entry point not found: {entry} (set [build] entry in xpm.toml)") }
+    return compile_files(files, entry, staging, backend)
+}
+
+// ---------- manifest [dependencies] editing ----------
+
+// Insert, replace or remove one dependency line in the
+// manifest's [dependencies] section, preserving everything
+// else in the file byte-for-byte.
+pulse manifest_edit_deps(root: str, name: str, newline: str, remove: bool) -> void {
+    atom mp = manifest_path(root)
+    if mp == "" { die(f"no xpm.toml in {root}") }
+    atom lines = str_split_lines(must_read(mp))
+    atom out: Vec<str> = spawn Vec<str> { }
+    shadow in_deps = false
+    shadow had_deps = false
+    shadow done = false
+    shadow i = 0
+    while i < lines.len() {
+        atom line = lines.get(i)
+        i += 1
+        atom t = str_trim(line)
+        if str_starts_with(t, "[") {
+            if in_deps && !done && !remove {
+                out.push(newline)
+                done = true
+            }
+            in_deps = t == "[dependencies]"
+            if in_deps { had_deps = true }
+            out.push(line)
+        } elif in_deps && !done {
+            atom eq = str_find(line, "=")
+            if eq > 0 && str_trim(str_slice_to(line, eq)) == name {
+                if !remove { out.push(newline) }
+                done = true
+            } else {
+                out.push(line)
+            }
+        } else {
+            out.push(line)
+        }
+    }
+    if !done {
+        if remove { die(f"no dependency named '{name}' in {mp}") }
+        if !had_deps {
+            out.push("")
+            out.push("[dependencies]")
+        }
+        out.push(newline)
+    }
+    write_file(mp, strs_join(out, "\n") + "\n")
+}
+
+// ---------- commands: new ----------
+
+pulse cmd_new(name: str, lib: bool) -> void {
+    if !valid_pkg_name(name) {
+        die(f"invalid package name '{name}': use lowercase letters, digits, '-' and '_', starting with a letter")
+    }
+    shadow cwd = ""
+    probe os_cwd() {
+        diverge Result.Ok(c) -> { cwd = c }
+        diverge Result.Err(e) -> { die(f"cannot determine working directory: {e.message}") }
+    }
+    atom dir = path_join(cwd, name)
+    if io_exists(dir) { die(f"'{name}' already exists") }
+    ensure_dir(path_join(dir, "src"))
+    shadow man = "[package]\n"
+    man = man + "name = " + toml_quote(name) + "\n"
+    man = man + "version = \"0.1.0\"\n"
+    man = man + "description = \"\"\n"
+    man = man + "authors = []\n"
+    man = man + "license = \"MIT\"\n"
+    man = man + "edition = \"2025\"\n"
+    man = man + "\n[dependencies]\n"
+    if lib {
+        man = man + "\n[lib]\npath = \"src/lib.xh\"\n"
+    } else {
+        man = man + "\n[build]\nentry = \"src/main.xp\"\n"
+    }
+    write_file(path_join(dir, "xpm.toml"), man)
+    if lib {
+        atom fn = str_replace(name, "-", "_")
+        shadow src = "// " + name + " -- an XPhage library package.\n"
+        src = src + "// Consumers add it with `xpm add` and link it with ~link \"" + name + "\";\n"
+        src = src + "// xpm passes this file (and any other .xh in src/) to the compiler.\n\n"
+        src = src + "pulse " + fn + "_hello(who: str) -> str {\n"
+        src = src + "    return f\"Hello, {who}, from " + name + "!\"\n"
+        src = src + "}\n"
+        write_file(path_join(path_join(dir, "src"), "lib.xh"), src)
+    } else {
+        shadow src = "// " + name + " -- created by `xpm new`.\n"
+        src = src + "// Run it with `xpm run` (extra arguments after `--` are\n"
+        src = src + "// passed through to the program, as shown below).\n\n"
+        src = src + "~link \"os\"\n\n"
+        src = src + "pulse main() {\n"
+        src = src + "    beam \"Hello from " + name + "!\"\n"
+        src = src + "    atom args = os_args()\n"
+        src = src + "    shadow i = 1\n"
+        src = src + "    while i < args.len() {\n"
+        src = src + "        beam f\"arg {i}: {args.get(i)}\"\n"
+        src = src + "        i += 1\n"
+        src = src + "    }\n"
+        src = src + "}\n"
+        write_file(path_join(path_join(dir, "src"), "main.xp"), src)
+    }
+    write_file(path_join(dir, ".gitignore"), "/target\n")
+    write_file(path_join(dir, "README.md"), "# " + name + "\n\nAn XPhage package.\n")
+    if git_available() {
+        sh_run("git -C " + sh_quote(dir) + " init --quiet")
+    }
+    beam f"created {name} in {dir}"
+    if lib {
+        beam "next: fill in src/lib.xh, then `xpm publish` to a Spore index"
+    } else {
+        beam "next: cd " + name + " && xpm run"
+    }
+}
+
+// ---------- commands: build / run / check ----------
+
+pulse build_project(root: str, man: ref PkgManifest, index_flag: str, backend: str) -> str {
+    atom deps = ensure_resolved(root, man, index_flag)
+    atom staging = path_join(root, "target")
+    atom produced = compile_project(root, man, deps, staging, backend)
+    atom dest = path_join(staging, man.name)
+    if produced != dest {
+        atom rc = sh_run("mv " + sh_quote(produced) + " " + sh_quote(dest))
+        if rc != 0 { die(f"cannot move built binary to {dest}") }
+    }
+    return dest
+}
+
+pulse cmd_build(index_flag: str, backend: str) -> void {
+    atom root = find_root()
+    atom man = manifest_load(root)
+    atom dest = build_project(root, man, index_flag, backend)
+    beam f"built {dest}"
+}
+
+pulse cmd_run(index_flag: str, backend: str, prog_args: ref Vec<str>) -> void {
+    atom root = find_root()
+    atom man = manifest_load(root)
+    atom dest = build_project(root, man, index_flag, backend)
+    shadow cmd = sh_quote(dest)
+    shadow i = 0
+    while i < prog_args.len() {
+        cmd = cmd + " " + sh_quote(prog_args.get(i))
+        i += 1
+    }
+    atom rc = sh_run(cmd)
+    if rc != 0 { os_exit(rc) }
+}
+
+pulse cmd_check(index_flag: str, backend: str) -> void {
+    atom root = find_root()
+    atom man = manifest_load(root)
+    atom deps = ensure_resolved(root, man, index_flag)
+    atom staging = path_join(io_temp_dir(), f"xpm-check-{os_pid()}")
+    if io_is_file(path_join(root, man.entry)) {
+        compile_project(root, man, deps, staging, backend)
+    } else {
+        // Library package: compile its own .xh files against a
+        // generated probe entry point.
+        atom selfpkg = spawn Resolved {
+            name: man.name, version: man.version, source: "path+" + root,
+            commit: "", sha256: "", dir: root
+        }
+        atom files = pkg_xh_files(selfpkg)
+        shadow di = 0
+        while di < deps.len() {
+            atom pf = pkg_xh_files(deps.get(di))
+            shadow fi = 0
+            while fi < pf.len() {
+                files.push(pf.get(fi))
+                fi += 1
+            }
+            di += 1
+        }
+        atom probefile = path_join(staging, "xpm_probe_main.xp")
+        ensure_dir(staging)
+        write_file(probefile, "~link \"" + man.name + "\"\n\npulse main() {\n}\n")
+        compile_files(files, probefile, staging, backend)
+    }
+    sh_run("rm -rf " + sh_quote(staging))
+    beam f"check OK: {man.name} compiles"
+}
+
+// ---------- commands: add / remove / list / lock ----------
+
+pulse looks_like_url(s: str) -> bool {
+    return str_contains(s, "://") || str_starts_with(s, "git@")
+        || str_ends_with(s, ".git") || str_starts_with(s, "/")
+        || str_starts_with(s, ".")
+}
+
+pulse cmd_add(spec: str, tag: str, index_flag: str) -> void {
+    atom root = find_root()
+    atom man = manifest_load(root)
+    atom req = dep_new("")
+    req.base = root
+    shadow name = ""
+    atom at = str_find_last(spec, "@")
+    shadow tail = ""
+    if at > 0 { tail = str_slice_from(spec, at + 1) }
+    if at > 0 && looks_like_url(tail) {
+        name = str_slice_to(spec, at)
+        req.git = tail
+    } elif looks_like_url(spec) || io_exists(spec) {
+        req.git = spec
+        shadow b = spec
+        while str_ends_with(b, "/") { b = str_slice_to(b, str_len(b) - 1) }
+        name = path_basename(b)
+        if str_ends_with(name, ".git") { name = str_slice_to(name, str_len(name) - 4) }
+    } else {
+        if at > 0 {
+            name = str_slice_to(spec, at)
+            atom v = tail
+            if str_starts_with(v, "=") {
+                req.exact = true
+                req.minver = str_trim(str_slice_from(v, 1))
+            } else {
+                req.minver = v
+            }
+        } else {
+            name = spec
+            req.latest = true
+        }
+    }
+    if !valid_pkg_name(name) {
+        die(f"cannot derive a valid package name from '{spec}' (got '{name}'); use `xpm add <name>@<git-url>` to name it explicitly")
+    }
+    req.name = name
+    if tag != "" { req.tag = tag }
+    // Replace or append the requirement in the in-memory
+    // manifest, resolve, then persist manifest + lock.
+    atom newdeps: Vec<DepReq> = spawn Vec<DepReq> { }
+    shadow replaced = false
+    shadow i = 0
+    while i < man.deps.len() {
+        if man.deps.get(i).name == name {
+            newdeps.push(req)
+            replaced = true
+        } else {
+            newdeps.push(man.deps.get(i))
+        }
+        i += 1
+    }
+    if !replaced { newdeps.push(req) }
+    man.deps = newdeps
+    atom ctx = resolve_all(index_flag, man, root)
+    atom order = topo_order(ctx)
+    write_lock(root, ctx, order)
+    if !ctx.selected.has(name) { die(f"resolution did not select '{name}'") }
+    atom sel = ctx.selected.get(name)
+    shadow line = ""
+    if req.git != "" {
+        line = name + " = { git = " + toml_quote(req.git)
+        if req.tag != "" { line = line + ", tag = " + toml_quote(req.tag) }
+        if req.rev != "" { line = line + ", rev = " + toml_quote(req.rev) }
+        line = line + " }"
+    } elif req.exact {
+        line = name + " = " + toml_quote("=" + req.minver)
+    } elif req.latest {
+        line = name + " = " + toml_quote(sel.version)
+    } else {
+        line = name + " = " + toml_quote(req.minver)
+    }
+    manifest_edit_deps(root, name, line, false)
+    beam f"added {name} {sel.version} ({sel.source})"
+}
+
+pulse cmd_remove(name: str, index_flag: str) -> void {
+    atom root = find_root()
+    manifest_edit_deps(root, name, "", true)
+    atom man = manifest_load(root)
+    atom ctx = resolve_all(index_flag, man, root)
+    atom order = topo_order(ctx)
+    write_lock(root, ctx, order)
+    beam f"removed {name}"
+}
+
+pulse cmd_list() -> void {
+    atom root = find_root()
+    atom man = manifest_load(root)
+    atom locks = read_lock(root)
+    if locks.len() == 0 {
+        if man.deps.len() == 0 {
+            beam "no dependencies"
+        } else {
+            beam "dependencies are not locked yet (run `xpm lock`):"
+            shadow i = 0
+            while i < man.deps.len() {
+                beam "  " + man.deps.get(i).name
+                i += 1
+            }
+        }
+        return
+    }
+    shadow i = 0
+    while i < locks.len() {
+        atom lp = locks.get(i)
+        beam f"{lp.name} {lp.version} ({lp.source})"
+        i += 1
+    }
+}
+
+pulse cmd_lock(index_flag: str) -> void {
+    atom root = find_root()
+    atom man = manifest_load(root)
+    atom ctx = resolve_all(index_flag, man, root)
+    atom order = topo_order(ctx)
+    write_lock(root, ctx, order)
+    if order.len() == 0 {
+        beam "xpm.lock written (no dependencies)"
+        return
+    }
+    shadow i = 0
+    while i < order.len() {
+        atom r = ctx.selected.get(order.get(i))
+        beam f"locked {r.name} {r.version} @ {str_slice(r.commit, 0, 8)}"
+        i += 1
+    }
+    beam "xpm.lock written"
+}
+
+// ---------- command: publish ----------
+
+// The raw body lines of a [section] in a TOML text ("" if the
+// section is absent). Used to carry a manifest's [docs] section
+// into the registry entry, per the spec's publishing flow.
+pulse raw_section(text: str, sec: str) -> str {
+    atom lines = str_split_lines(text)
+    shadow in_sec = false
+    shadow out = ""
+    shadow i = 0
+    while i < lines.len() {
+        atom line = lines.get(i)
+        i += 1
+        atom t = str_trim(line)
+        if str_starts_with(t, "[") {
+            in_sec = t == "[" + sec + "]"
+        } elif in_sec {
+            out = out + line + "\n"
+        }
+    }
+    return out
+}
+
+pulse sort_idxvers_desc(v: ref Vec<IdxVer>) -> Vec<IdxVer> {
+    atom out: Vec<IdxVer> = spawn Vec<IdxVer> { }
+    shadow i = 0
+    while i < v.len() {
+        out.push(v.get(i))
+        i += 1
+    }
+    shadow a = 1
+    while a < out.len() {
+        atom key = out.get(a)
+        shadow b = a - 1
+        shadow done = false
+        while b >= 0 && !done {
+            if ver_cmp(ver_parse(out.get(b).version), ver_parse(key.version)) < 0 {
+                out.set(b + 1, out.get(b))
+                b -= 1
+            } else {
+                done = true
+            }
+        }
+        out.set(b + 1, key)
+        a += 1
+    }
+    return out
+}
+
+pulse cmd_publish(index_flag: str, backend: str) -> void {
+    atom root = find_root()
+    atom man = manifest_load(root)
+    if man.name == "" { die("refusing to publish: xpm.toml has no [package] name") }
+    if !valid_pkg_name(man.name) { die(f"refusing to publish: invalid package name '{man.name}'") }
+    if man.description == "" { die("refusing to publish: [package].description is empty") }
+    if man.license == "" { die("refusing to publish: [package].license is empty") }
+    if !git_is_repo(root) { die("refusing to publish: not a git repository (an index entry must pin an exact commit)") }
+    // Resolve first: this may create/update xpm.lock, which the
+    // dirty check below then requires to be committed.
+    atom deps = ensure_resolved(root, man, index_flag)
+    // The package must compile.
+    atom staging = path_join(io_temp_dir(), f"xpm-publish-{os_pid()}")
+    if io_is_file(path_join(root, man.entry)) {
+        compile_project(root, man, deps, staging, backend)
+    } else {
+        atom selfpkg = spawn Resolved {
+            name: man.name, version: man.version, source: "path+" + root,
+            commit: "", sha256: "", dir: root
+        }
+        atom files = pkg_xh_files(selfpkg)
+        shadow di = 0
+        while di < deps.len() {
+            atom pf = pkg_xh_files(deps.get(di))
+            shadow fi = 0
+            while fi < pf.len() {
+                files.push(pf.get(fi))
+                fi += 1
+            }
+            di += 1
+        }
+        atom probefile = path_join(staging, "xpm_probe_main.xp")
+        ensure_dir(staging)
+        write_file(probefile, "~link \"" + man.name + "\"\n\npulse main() {\n}\n")
+        compile_files(files, probefile, staging, backend)
+    }
+    sh_run("rm -rf " + sh_quote(staging))
+    if git_dirty(root) {
+        die("refusing to publish: working tree has uncommitted changes (commit everything, including xpm.lock if it changed, and re-run)")
+    }
+    atom commit = git_head(root)
+    if commit == "" { die("refusing to publish: the repository has no commits yet") }
+    shadow repo = man.repository
+    if repo == "" { repo = git_out(root, "remote get-url origin") }
+    if repo == "" {
+        die("refusing to publish: no repository URL (set [package].repository in xpm.toml or add a git remote named 'origin')")
+    }
+    atom sha = tree_sha256(root)
+    if sha == "" { die("cannot compute the package tree checksum") }
+    atom raw = index_loc_raw(index_flag, man)
+    atom idir = index_dir(raw)
+    atom pkgdir = path_join(idir, "packages")
+    ensure_dir(pkgdir)
+    atom entry_file = path_join(pkgdir, man.name + ".toml")
+    atom versions: Vec<IdxVer> = spawn Vec<IdxVer> { }
+    if io_is_file(entry_file) {
+        atom existing = index_load_entry(idir, man.name)
+        shadow vi = 0
+        while vi < existing.versions.len() {
+            atom ev = existing.versions.get(vi)
+            if ev.version == man.version && !ev.yanked {
+                die(f"refusing to publish: {man.name} {man.version} is already in the index (bump the version)")
+            }
+            versions.push(ev)
+            vi += 1
+        }
+    }
+    // Tag for this release: an existing tag at HEAD named
+    // v<version> or <version>, if any.
+    shadow tag = ""
+    atom tags = git_out(root, "tag --points-at HEAD")
+    atom tag_lines = str_split_lines(tags)
+    shadow ti = 0
+    while ti < tag_lines.len() {
+        atom tg = str_trim(tag_lines.get(ti))
+        if tg == "v" + man.version || tg == man.version { tag = tg }
+        ti += 1
+    }
+    versions.push(spawn IdxVer {
+        version: man.version, tag: tag, commit: commit, docs_commit: "", sha256: sha,
+        xphage_min: "0.1.0", yanked: false, yanked_reason: ""
+    })
+    atom sorted = sort_idxvers_desc(versions)
+    shadow publisher = ""
+    if man.authors.len() > 0 { publisher = man.authors.get(0) }
+    shadow text = "# Spore registry entry for " + man.name + " -- generated by `xpm publish`.\n\n"
+    text = text + "[package]\n"
+    text = text + "name = " + toml_quote(man.name) + "\n"
+    text = text + "description = " + toml_quote(man.description) + "\n"
+    text = text + "repository = " + toml_quote(repo) + "\n"
+    text = text + "publisher = " + toml_quote(publisher) + "\n"
+    text = text + "license = " + toml_quote(man.license) + "\n"
+    text = text + "keywords = []\n"
+    text = text + "trust_level = \"community\"\n"
+    atom docs = raw_section(must_read(manifest_path(root)), "docs")
+    if docs != "" {
+        text = text + "\n[docs]\n" + docs
+    }
+    shadow wi = 0
+    while wi < sorted.len() {
+        atom v = sorted.get(wi)
+        text = text + "\n[[versions]]\n"
+        text = text + "version = " + toml_quote(v.version) + "\n"
+        text = text + "tag = " + toml_quote(v.tag) + "\n"
+        text = text + "commit = " + toml_quote(v.commit) + "\n"
+        // Preserve a version's own docs_commit across rewrites; it
+        // defaults to the release commit only when unset (the case
+        // for the version being published right now).
+        shadow dcommit = v.docs_commit
+        if dcommit == "" { dcommit = v.commit }
+        text = text + "docs_commit = " + toml_quote(dcommit) + "\n"
+        text = text + "sha256 = " + toml_quote(v.sha256) + "\n"
+        text = text + "xphage_min = " + toml_quote(v.xphage_min) + "\n"
+        if v.yanked {
+            text = text + "yanked = true\n"
+        } else {
+            text = text + "yanked = false\n"
+        }
+        if v.yanked_reason != "" {
+            text = text + "yanked_reason = " + toml_quote(v.yanked_reason) + "\n"
+        }
+        wi += 1
+    }
+    write_file(entry_file, text)
+    if git_is_repo(idir) {
+        git_cap(idir, "add " + sh_quote("packages/" + man.name + ".toml"))
+    }
+    beam f"published {man.name} {man.version} to {entry_file}"
+    beam f"  commit {commit}"
+    beam f"  sha256 {sha}"
+    if git_is_repo(idir) {
+        beam "  the index change is staged in the index working copy; commit (and push / open a PR) to share it"
+    }
+}
+
+// ---------- main ----------
+
+pulse usage_text() -> str {
+    shadow t = "xpm 0.1.0 -- the XPhage package manager\n\n"
+    t = t + "Usage: xpm <command> [options]\n\n"
+    t = t + "Commands:\n"
+    t = t + "  new <name> [--lib]     create a new project (or library package)\n"
+    t = t + "  build                  compile the project into target/\n"
+    t = t + "  run [-- <args>...]     build and run, passing args to the program\n"
+    t = t + "  check                  compile without keeping the binary\n"
+    t = t + "  add <spec>             add a dependency:\n"
+    t = t + "                           <name>            latest release from the index\n"
+    t = t + "                           <name>@<version>  minimum version from the index\n"
+    t = t + "                           <name>@=<version> exact version from the index\n"
+    t = t + "                           <git-url>         direct git dependency\n"
+    t = t + "                           <name>@<git-url>  named git dependency\n"
+    t = t + "  remove <name>          remove a dependency\n"
+    t = t + "  list                   list locked dependencies\n"
+    t = t + "  lock                   resolve dependencies and write xpm.lock\n"
+    t = t + "  publish                publish the package to the configured index\n"
+    t = t + "  version                print the xpm version\n"
+    t = t + "  help                   this text\n\n"
+    t = t + "Global options:\n"
+    t = t + "  --backend=<name>       compiler backend (transpiler|llvm|xil)\n"
+    t = t + "  --index=<location>     Spore index: local dir, file:// path or git URL\n"
+    t = t + "  --compiler=<path>      path to the xphage compiler binary\n"
+    t = t + "  --tag=<tag>            (add) git tag to pin\n\n"
+    t = t + "Environment: XPHAGE_HOME (compiler tree), XPM_XPHAGE (compiler\n"
+    t = t + "binary), XPM_INDEX (index location), XPM_CACHE_DIR (cache root).\n"
+    t = t + "Default index: https://github.com/xphage-lang/Spore\n"
+    return t
+}
+
+pulse main() {
+    atom args = os_args()
+    if args.len() < 2 {
+        beam usage_text()
+        os_exit(1)
+    }
+    atom cmd = args.get(1)
+    if cmd == "version" || cmd == "--version" {
+        beam "xpm 0.1.0"
+        os_exit(0)
+    }
+    if cmd == "help" || cmd == "--help" || cmd == "-h" {
+        beam usage_text()
+        os_exit(0)
+    }
+    shadow backend = ""
+    shadow index_flag = ""
+    shadow tag = ""
+    shadow lib = false
+    atom positional: Vec<str> = spawn Vec<str> { }
+    atom prog_args: Vec<str> = spawn Vec<str> { }
+    shadow dashdash = false
+    shadow i = 2
+    while i < args.len() {
+        atom a = args.get(i)
+        i += 1
+        if dashdash {
+            prog_args.push(a)
+        } elif a == "--" {
+            dashdash = true
+        } elif str_starts_with(a, "--backend=") {
+            backend = str_slice_from(a, 10)
+        } elif str_starts_with(a, "--index=") {
+            index_flag = str_slice_from(a, 8)
+        } elif str_starts_with(a, "--compiler=") {
+            os_env_set("XPM_XPHAGE", str_slice_from(a, 11))
+        } elif str_starts_with(a, "--tag=") {
+            tag = str_slice_from(a, 6)
+        } elif a == "--lib" {
+            lib = true
+        } else {
+            positional.push(a)
+        }
+    }
+    if cmd == "new" {
+        if positional.len() < 1 { die("usage: xpm new <name> [--lib]") }
+        cmd_new(positional.get(0), lib)
+    } elif cmd == "build" {
+        cmd_build(index_flag, backend)
+    } elif cmd == "run" {
+        if prog_args.len() == 0 && positional.len() > 0 {
+            cmd_run(index_flag, backend, positional)
+        } else {
+            cmd_run(index_flag, backend, prog_args)
+        }
+    } elif cmd == "check" {
+        cmd_check(index_flag, backend)
+    } elif cmd == "add" {
+        if positional.len() < 1 { die("usage: xpm add <name>|<name>@<version>|<git-url>|<name>@<git-url>") }
+        cmd_add(positional.get(0), tag, index_flag)
+    } elif cmd == "remove" {
+        if positional.len() < 1 { die("usage: xpm remove <name>") }
+        cmd_remove(positional.get(0), index_flag)
+    } elif cmd == "list" {
+        cmd_list()
+    } elif cmd == "lock" {
+        cmd_lock(index_flag)
+    } elif cmd == "publish" {
+        cmd_publish(index_flag, backend)
+    } else {
+        eprintln(f"xpm: unknown command '{cmd}'")
+        beam usage_text()
+        os_exit(1)
+    }
+}

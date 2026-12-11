@@ -1,0 +1,390 @@
+// ============================================================
+// XPM -- toml.xh: the TOML subset XPM reads and writes.
+//
+// XPhage has no TOML library, so XPM carries its own parser for
+// the subset that appears in xpm.toml manifests, xpm.lock
+// files and Spore index entries:
+//
+//   * [section] headers and root keys
+//   * key = "basic string"  (with \" \\ \n \t \r \uXXXX escapes)
+//   * key = 'literal string'
+//   * key = 123 / true / false          (kept as raw text)
+//   * key = [ "a", "b" ]                (arrays, may span lines)
+//   * key = { k = "v", n = 1 }          (inline tables, flat)
+//   * [[array]] tables are NOT modelled here: callers split the
+//     text into blocks with toml_blocks() and parse each block
+//     as a flat document.
+//
+// Values are stored as raw text; typed accessors unquote/parse
+// on demand. Writers in main.xp emit TOML directly.
+// ============================================================
+
+~link "string"
+~link "collections"
+
+forge TomlDoc {
+    order: Vec<str>
+    vals: Map<str, str>
+}
+
+pulse tomlx_ckey(sec: str, key: str) -> str {
+    return sec + "::" + key
+}
+
+pulse toml_new() -> TomlDoc {
+    atom order: Vec<str> = spawn Vec<str> { }
+    atom vals: Map<str, str> = spawn Map<str, str> { }
+    return spawn TomlDoc { order: order, vals: vals }
+}
+
+// Remove a trailing # comment that is not inside a string.
+pulse tomlx_strip_comment(line: str) -> str {
+    shadow in_basic = false
+    shadow in_lit = false
+    shadow esc = false
+    shadow i = 0
+    while i < line.len() {
+        atom ch = line.slice(i, i + 1)
+        if esc {
+            esc = false
+        } elif in_basic && ch == "\\" {
+            esc = true
+        } elif in_lit {
+            if ch == "'" { in_lit = false }
+        } elif in_basic {
+            if ch == "\"" { in_basic = false }
+        } elif ch == "\"" {
+            in_basic = true
+        } elif ch == "'" {
+            in_lit = true
+        } elif ch == "#" {
+            return str_slice_to(line, i)
+        }
+        i += 1
+    }
+    return line
+}
+
+// Net bracket depth of a value fragment (for multi-line arrays
+// and inline tables): +1 per '[' or '{', -1 per ']' or '}', as
+// long as brackets appear outside strings.
+pulse tomlx_depth(s: str) -> int {
+    shadow in_basic = false
+    shadow in_lit = false
+    shadow esc = false
+    shadow depth = 0
+    shadow i = 0
+    while i < s.len() {
+        atom ch = s.slice(i, i + 1)
+        if esc {
+            esc = false
+        } elif in_basic && ch == "\\" {
+            esc = true
+        } elif in_lit {
+            if ch == "'" { in_lit = false }
+        } elif in_basic {
+            if ch == "\"" { in_basic = false }
+        } elif ch == "\"" {
+            in_basic = true
+        } elif ch == "'" {
+            in_lit = true
+        } elif ch == "[" || ch == "{" {
+            depth += 1
+        } elif ch == "]" || ch == "}" {
+            depth -= 1
+        }
+        i += 1
+    }
+    return depth
+}
+
+pulse toml_parse(text: str) -> TomlDoc {
+    atom doc = toml_new()
+    atom lines = str_split_lines(text)
+    shadow sec = ""
+    shadow li = 0
+    while li < lines.len() {
+        shadow line = str_trim(tomlx_strip_comment(lines.get(li)))
+        li += 1
+        if line == "" { }
+        elif str_starts_with(line, "[[") {
+            // Array-table header: not modelled in the flat doc.
+            // Callers split blocks first (toml_blocks). Record the
+            // section name so keys land somewhere predictable.
+            atom close = str_find(line, "]]")
+            if close > 2 { sec = str_trim(str_slice(line, 2, close)) }
+        } elif str_starts_with(line, "[") {
+            atom close2 = str_find(line, "]")
+            if close2 > 1 { sec = str_trim(str_slice(line, 1, close2)) }
+        } else {
+            atom eq = str_find(line, "=")
+            if eq > 0 {
+                atom key = str_trim(str_slice_to(line, eq))
+                shadow val = str_trim(str_slice_from(line, eq + 1))
+                // Multi-line array / inline table: keep consuming
+                // lines until the brackets balance again.
+                shadow guard = 0
+                while tomlx_depth(val) > 0 && li < lines.len() && guard < 10000 {
+                    val = val + "\n" + tomlx_strip_comment(lines.get(li))
+                    li += 1
+                    guard += 1
+                }
+                atom ck = tomlx_ckey(sec, key)
+                if !doc.vals.has(ck) { doc.order.push(ck) }
+                doc.vals.set(ck, val)
+            }
+        }
+    }
+    return doc
+}
+
+// Split text at [[header]] lines. Element 0 is the preamble
+// (everything before the first [[header]]); each later element
+// is the body of one [[header]] table.
+pulse toml_blocks(text: str, header: str) -> Vec<str> {
+    atom out: Vec<str> = spawn Vec<str> { }
+    atom lines = str_split_lines(text)
+    atom marker = "[[" + header + "]]"
+    shadow cur = ""
+    shadow started = false
+    shadow li = 0
+    while li < lines.len() {
+        atom raw = lines.get(li)
+        li += 1
+        if str_trim(raw) == marker {
+            out.push(cur)
+            started = true
+            cur = ""
+        } else {
+            if cur != "" { cur = cur + "\n" }
+            cur = cur + raw
+        }
+    }
+    if started || cur != "" { out.push(cur) }
+    return out
+}
+
+// ---- accessors ----------------------------------------------
+
+pulse toml_raw(doc: ref TomlDoc, sec: str, key: str) -> Option<str> {
+    atom ck = tomlx_ckey(sec, key)
+    if doc.vals.has(ck) { return Option.Some(doc.vals.get(ck)) }
+    return Option.None
+}
+
+// Unquote a basic or literal TOML string. Non-string raw values
+// are returned as-is.
+pulse tv_unquote(raw0: str) -> str {
+    atom raw = str_trim(raw0)
+    if str_len(raw) >= 2 && str_starts_with(raw, "'") && str_ends_with(raw, "'") {
+        return str_slice(raw, 1, str_len(raw) - 1)
+    }
+    if str_len(raw) < 2 || !str_starts_with(raw, "\"") {
+        return raw
+    }
+    shadow out = ""
+    shadow i = 1
+    atom end = str_len(raw) - 1
+    while i < end {
+        atom ch = raw.slice(i, i + 1)
+        if ch == "\\" && i + 1 < end {
+            atom e = raw.slice(i + 1, i + 2)
+            if e == "n" { out = out + "\n" i += 2 }
+            elif e == "t" { out = out + "\t" i += 2 }
+            elif e == "r" { out = out + "\r" i += 2 }
+            elif e == "\"" { out = out + "\"" i += 2 }
+            elif e == "\\" { out = out + "\\" i += 2 }
+            elif e == "u" && i + 5 < end + 1 {
+                shadow cp = 0
+                shadow ok = true
+                shadow j = 0
+                while j < 4 {
+                    atom h = raw.slice(i + 2 + j, i + 3 + j)
+                    atom hv = str_find("0123456789abcdef", str_lower(h))
+                    if hv < 0 {
+                        atom hv2 = str_find("0123456789ABCDEF", h)
+                        if hv2 < 0 { ok = false } else { cp = cp * 16 + hv2 }
+                    } else {
+                        cp = cp * 16 + hv
+                    }
+                    j += 1
+                }
+                if ok { out = out + char_to_str(cast(cp, char)) } else { out = out + "?" }
+                i += 6
+            } else {
+                out = out + e
+                i += 2
+            }
+        } else {
+            out = out + ch
+            i += 1
+        }
+    }
+    return out
+}
+
+pulse toml_str(doc: ref TomlDoc, sec: str, key: str) -> Option<str> {
+    shadow out = ""
+    shadow found = false
+    probe toml_raw(doc, sec, key) {
+        diverge Option.Some(r) -> { out = tv_unquote(r) found = true }
+        diverge Option.None -> { }
+    }
+    if found { return Option.Some(out) }
+    return Option.None
+}
+
+pulse toml_str_or(doc: ref TomlDoc, sec: str, key: str, fallback: str) -> str {
+    shadow out = fallback
+    probe toml_str(doc, sec, key) {
+        diverge Option.Some(v) -> { out = v }
+        diverge Option.None -> { }
+    }
+    return out
+}
+
+pulse toml_bool_or(doc: ref TomlDoc, sec: str, key: str, fallback: bool) -> bool {
+    shadow out = fallback
+    probe toml_raw(doc, sec, key) {
+        diverge Option.Some(r) -> { out = str_trim(r) == "true" }
+        diverge Option.None -> { }
+    }
+    return out
+}
+
+// Split the inside of a [ ... ] array or { ... } inline table
+// at top-level commas.
+pulse tv_split_top(s: str) -> Vec<str> {
+    atom out: Vec<str> = spawn Vec<str> { }
+    shadow in_basic = false
+    shadow in_lit = false
+    shadow esc = false
+    shadow depth = 0
+    shadow cur = ""
+    shadow i = 0
+    while i < s.len() {
+        atom ch = s.slice(i, i + 1)
+        if esc {
+            cur = cur + ch
+            esc = false
+        } elif in_basic && ch == "\\" {
+            cur = cur + ch
+            esc = true
+        } elif in_lit {
+            cur = cur + ch
+            if ch == "'" { in_lit = false }
+        } elif in_basic {
+            cur = cur + ch
+            if ch == "\"" { in_basic = false }
+        } elif ch == "\"" {
+            cur = cur + ch
+            in_basic = true
+        } elif ch == "'" {
+            cur = cur + ch
+            in_lit = true
+        } elif ch == "[" || ch == "{" {
+            depth += 1
+            cur = cur + ch
+        } elif ch == "]" || ch == "}" {
+            depth -= 1
+            cur = cur + ch
+        } elif ch == "," && depth == 0 {
+            if str_trim(cur) != "" { out.push(str_trim(cur)) }
+            cur = ""
+        } else {
+            cur = cur + ch
+        }
+        i += 1
+    }
+    if str_trim(cur) != "" { out.push(str_trim(cur)) }
+    return out
+}
+
+// Elements of a TOML array, unquoted (for string arrays).
+pulse tv_array(raw0: str) -> Vec<str> {
+    atom out: Vec<str> = spawn Vec<str> { }
+    atom raw = str_trim(raw0)
+    if !str_starts_with(raw, "[") { return out }
+    atom inner = str_slice(raw, 1, str_len(raw) - 1)
+    atom parts = tv_split_top(inner)
+    shadow i = 0
+    while i < parts.len() {
+        out.push(tv_unquote(parts.get(i)))
+        i += 1
+    }
+    return out
+}
+
+pulse toml_arr(doc: ref TomlDoc, sec: str, key: str) -> Vec<str> {
+    atom empty: Vec<str> = spawn Vec<str> { }
+    shadow out = empty
+    probe toml_raw(doc, sec, key) {
+        diverge Option.Some(r) -> { out = tv_array(r) }
+        diverge Option.None -> { }
+    }
+    return out
+}
+
+// Raw value of `key` inside an inline table raw text
+// ({ git = "...", tag = "v1" }), or None.
+pulse tv_inline_raw(raw0: str, want: str) -> Option<str> {
+    atom raw = str_trim(raw0)
+    if !str_starts_with(raw, "{") { return Option.None }
+    atom inner = str_slice(raw, 1, str_len(raw) - 1)
+    atom parts = tv_split_top(inner)
+    shadow i = 0
+    while i < parts.len() {
+        atom part = parts.get(i)
+        atom eq = str_find(part, "=")
+        if eq > 0 {
+            if str_trim(str_slice_to(part, eq)) == want {
+                return Option.Some(str_trim(str_slice_from(part, eq + 1)))
+            }
+        }
+        i += 1
+    }
+    return Option.None
+}
+
+pulse tv_inline_str(raw: str, want: str) -> Option<str> {
+    shadow out = ""
+    shadow found = false
+    probe tv_inline_raw(raw, want) {
+        diverge Option.Some(r) -> { out = tv_unquote(r) found = true }
+        diverge Option.None -> { }
+    }
+    if found { return Option.Some(out) }
+    return Option.None
+}
+
+// Keys declared in a section, in file order.
+pulse toml_keys(doc: ref TomlDoc, sec: str) -> Vec<str> {
+    atom out: Vec<str> = spawn Vec<str> { }
+    atom prefix = sec + "::"
+    shadow i = 0
+    while i < doc.order.len() {
+        atom ck = doc.order.get(i)
+        if str_starts_with(ck, prefix) {
+            out.push(str_slice_from(ck, str_len(prefix)))
+        }
+        i += 1
+    }
+    return out
+}
+
+// Quote a string as a TOML basic string (writer side).
+pulse toml_quote(s: str) -> str {
+    shadow out = "\""
+    shadow i = 0
+    while i < s.len() {
+        atom ch = s.slice(i, i + 1)
+        if ch == "\"" { out = out + "\\\"" }
+        elif ch == "\\" { out = out + "\\\\" }
+        elif ch == "\n" { out = out + "\\n" }
+        elif ch == "\t" { out = out + "\\t" }
+        elif ch == "\r" { out = out + "\\r" }
+        else { out = out + ch }
+        i += 1
+    }
+    return out + "\""
+}

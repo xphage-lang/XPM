@@ -1,9 +1,0 @@
-[package]
-name    = "my-app"
-version = "0.1.0"
-edition = "2025"
-
-[dependencies]
-net-client = { path = "../../packages/net-client" }
-core-utils = { path = "../../packages/core-utils" }
-io-console = "^1.0"

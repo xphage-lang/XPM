@@ -1,135 +1,339 @@
-<div align="center">
+# XPM — the XPhage Package Manager
 
-```
-  ___  __ ____  __
- ( _ )/ _|  _ \|  \
-  / _ \ |_| |_) | (
- \___/\__|____/|__/  v1.0.0
-```
+[![CI](https://github.com/xphage-lang/XPM/actions/workflows/ci.yml/badge.svg?branch=main)](https://github.com/xphage-lang/XPM/actions/workflows/ci.yml)
+[![Latest Release](https://img.shields.io/github/v/release/xphage-lang/XPM?style=flat&label=release&color=6C63FF)](https://github.com/xphage-lang/XPM/releases/latest)
+[![License](https://img.shields.io/badge/license-AGPL--3.0-00B8D4?style=flat)](LICENSE)
+[![Written in XPhage](https://img.shields.io/badge/written%20in-XPhage-E040FB?style=flat)](https://github.com/xphage-lang/XPhage)
 
-# XPM — X-Phage Package Manager
+XPM is the package manager for the [XPhage](https://github.com/xphage-lang/XPhage)
+programming language: Cargo-style project scaffolding, builds, git-based
+dependencies, a lockfile with exact commit + checksum pins, and publishing to
+a **Spore** registry index. It is the first of the three ecosystem tools
+(XPM → Spore → xforge) and is **written in XPhage itself**.
 
-**The official package manager for X-Phage**
-*Like Cargo for Rust — standalone, fast, registry-native*
+> Status: **v0.1.0** — minimum viable, matching the first stable compiler
+> release. See *Limitations* for what is deliberately not here yet.
 
-[![Build](https://github.com/AeonCoreX-Lab/XPM/actions/workflows/ci.yml/badge.svg)](https://github.com/AeonCoreX-Lab/XPM/actions)
-[![Release](https://img.shields.io/github/v/release/AeonCoreX-Lab/XPM)](https://github.com/AeonCoreX-Lab/XPM/releases/latest)
+## Hosting plan
 
-</div>
+All XPhage ecosystem repositories live under the GitHub organisation
+**`xphage-lang`**:
 
----
+| Repo | Contents |
+|---|---|
+| `xphage-lang/XPhage` | the compiler and standard library |
+| `xphage-lang/XPM` | this tool |
+| `xphage-lang/Spore` | the registry index (one TOML file per package) |
+| `xphage-lang/xforge` | the toolchain manager (future) |
 
-## Install
+Web content is hosted with **GitHub Pages, without a custom domain**:
+`https://xphage-lang.github.io/<repo>` — so the registry discovery site
+will be `https://xphage-lang.github.io/Spore`. (The ecosystem specification
+was written against `spore.xphage.dev`; no domain exists, and the Pages
+URL above is the honest current equivalent. Package resolution never
+depends on the website: it reads the index as a git repository.)
 
-```bash
-curl -sL https://raw.githubusercontent.com/AeonCoreX-Lab/xpm/main/scripts/install.sh | bash
-```
+## Install / build
 
-## Quick Start
+XPM ships as XPhage source plus a launcher. You need an `xphage` compiler
+(v0.1.0) built from the `xphage-lang/XPhage` tree.
 
-```bash
-xpm init my-app          # Create new project
-xpm install net-http     # Install latest version
-xpm install data-json@2.0.0  # Specific version
-xpm update               # Update all dependencies
-xpm publish              # Publish to registry
-```
-
-## Repository Structure
-
-```
-xpm/
-├── include/xpm/
-│   ├── xpm.hpp          # Master header
-│   ├── manifest.hpp     # xphage.pkg parser
-│   ├── lockfile.hpp     # xphage.lock parser
-│   ├── registry.hpp     # Registry client (GitHub Releases)
-│   ├── resolver.hpp     # Dependency resolver (SAT-style)
-│   ├── cache.hpp        # Local package cache (~/.xpm/cache)
-│   └── workspace.hpp    # Multi-package workspace
-│
-├── src/
-│   ├── cli/main.cpp     # CLI entry point
-│   ├── manifest/        # Manifest parser
-│   ├── lockfile/        # Lockfile parser/writer
-│   ├── resolver/        # Version constraint solver
-│   ├── registry/        # GitHub API + custom registries
-│   ├── fetcher/         # Download + SHA256 + retry
-│   ├── cache/           # Local cache manager
-│   ├── workspace/       # Workspace resolution
-│   ├── auth/            # Token management
-│   └── builder/         # Compiler invocation
-│
-├── tests/
-│   ├── unit/            # Unit tests (no network)
-│   └── integration/     # Integration tests
-│
-└── CMakeLists.txt
+```sh
+git clone https://github.com/xphage-lang/XPM
+cd XPM
+export XPHAGE_HOME=/path/to/XPhage     # the compiler tree
+./xpm version                          # builds bin/xpm on first run
 ```
 
-## Commands
+The launcher (`./xpm`) compiles `src/` into `bin/xpm` on first use (and
+whenever the sources change), then execs it. Compiler discovery, first
+match wins:
 
-| Command | Description |
-|---------|-------------|
-| `xpm init [name]` | Create new project + xphage.pkg |
-| `xpm install [pkg[@ver]]` | Install dependencies |
-| `xpm update [pkg]` | Update to newer compatible versions |
-| `xpm remove <pkg>` | Remove a package |
-| `xpm publish` | Publish to registry |
-| `xpm lock` | Regenerate xphage.lock |
-| `xpm check` | Verify lockfile SHA256 integrity |
-| `xpm search [query]` | Search registry |
-| `xpm info <pkg>` | Show package metadata |
-| `xpm list` | List installed packages |
-| `xpm cache list` | Show local cache |
-| `xpm cache clean` | Clear all cached packages |
-| `xpm registry list` | Show configured registries |
-| `xpm registry add <n> <url>` | Add private registry |
+1. `--compiler=<path>` flag or `$XPM_XPHAGE`
+2. `$XPHAGE_HOME/build/llvm/xphage`, then `$XPHAGE_HOME/build/std/xphage`
+3. `xphage` on `$PATH` (with `$XPHAGE_HOME` set, for `library/`)
 
-## xphage.pkg Format
+XPM treats the compiler as an **external tool**: it is never linked in,
+only invoked. XPM v0.1.0 expects a compiler *source tree* layout
+(`$XPHAGE_HOME` containing `library/` and `xprt/`), because the compiler's
+own link step looks for `xprt/` relative to the working directory — XPM
+stages a symlink to it inside each project's `target/`.
+
+## Usage
+
+```sh
+xpm new <name> [--lib]     # scaffold a project (or a library package)
+xpm build                  # compile into target/<name>
+xpm run [-- <args>...]     # build + run; args after -- reach the program
+xpm check                  # compile without keeping the binary
+xpm add <spec>             # add a dependency (forms below)
+xpm remove <name>          # remove a dependency
+xpm list                   # list locked dependencies
+xpm lock                   # resolve and (re)write xpm.lock
+xpm publish                # publish to the configured Spore index
+xpm version | help
+```
+
+Global options: `--backend=transpiler|llvm|xil`, `--index=<location>`,
+`--compiler=<path>`, `--tag=<tag>` (with `add`).
+
+`xpm add` accepts:
+
+| Form | Meaning |
+|---|---|
+| `xpm add fusion-ui` | latest non-yanked release from the index; the resolved version is recorded as the requirement |
+| `xpm add fusion-ui@1.0` | minimum version `1.0` from the index (MVS) |
+| `xpm add fusion-ui@=1.0.0` | exact version |
+| `xpm add <git-url>` | direct git dependency; name from the repo basename |
+| `xpm add <name>@<git-url>` | direct git dependency with an explicit name |
+| `xpm add <url> --tag=v1.0.0` | git dependency pinned to a tag |
+
+In `xpm.toml`, dependencies are written as:
+
+```toml
+[dependencies]
+fusion-ui = "1.0"                                   # index, minimum version
+exact-lib = "=1.0.0"                               # index, exact
+git-lib   = { git = "https://example.com/lib", tag = "v1.0.0" }
+local-lib = { path = "../local-lib" }               # local development only
+```
+
+A consumer uses a package by linking it and calling its pulses; XPM passes
+the package's `.xh` files to the compiler for you:
+
+```xphage
+~link "fusion-ui"
+```
+
+## How builds work
+
+`xpm build` resolves the dependency graph (from `xpm.lock` when it still
+satisfies the manifest — see below), fetches any missing checkouts into the
+cache (`~/.cache/xpm/pkg/<name>@<commit>/`), and invokes the compiler with,
+in order: the stdlib modules the sources `~link`, each dependency's `.xh`
+files (dependencies before dependents; a package contributes every `.xh`
+in its `src/`, with its `[lib]` entry last), the project's own `src/*.xh`,
+and finally the entry point (`[build] entry`, default `src/main.xp`). The
+binary lands in `target/<name>`. Compiler output — including errors — is
+passed through verbatim.
+
+### Known compiler limitation (and XPM's bridge)
+
+The compiler's **multi-file** path (`compile_multi` in
+`compiler/xphage_interface/src/interface.cpp`) never calls
+`resolve_stdlib_links`, unlike the single-file paths — so in a multi-file
+build, `~link "os"` etc. are silently left unresolved and stdlib calls
+fail with XP2002. XPM bridges this exactly the way the compiler's own
+resolver does: it scans all sources for `~link "<stdlib>"`, and passes the
+modules' `.xh` files explicitly, dependencies first, deduplicated. The
+smallest compiler fix is one call — run `resolve_stdlib_links` on the
+merged program inside `compile_multi`, as `compile()`/`compile_xp()` do —
+after which XPM's scan becomes a no-op safety net. Non-stdlib `~link`
+targets (package names) are left alone by the compiler by design; the
+declarations arrive via the files XPM passes.
+
+## The Spore index
+
+A Spore index is a directory (local path, `file://` path, or a git
+repository cloned into the cache) containing one TOML file per package:
+
+```
+<index>/
+└── packages/
+    ├── fusion-ui.toml
+    └── greeter.toml
+```
+
+Entry format (ecosystem specification §12; this is the format the Spore
+tool will build on):
 
 ```toml
 [package]
-name    = "my-app"
-version = "1.0.0"
-authors = ["Your Name"]
-edition = "2025"
+name        = "greeter"
+description = "Demo greeting library"
+repository  = "file:///path/to/greeter"
+publisher   = "XPM E2E"
+license     = "MIT"
+keywords    = []
+trust_level = "community"
+
+[[versions]]
+version     = "0.1.0"
+tag         = "v0.1.0"
+commit      = "41a32c22b6cce80b1dbd2fa30ac3680c888858a8"
+docs_commit = "41a32c22b6cce80b1dbd2fa30ac3680c888858a8"
+sha256      = "6d2fc7eb3817a890e4434593368a69fb57231edd8142f66c32b8ca4a8d6504d1"
+xphage_min  = "0.1.0"
+yanked      = false
+```
+
+A `[docs]` section from the publisher's manifest is carried into the entry
+unchanged. `pub_key`/`signature` fields from the spec are **absent** in
+v0.1.0 (see *Signatures* under Limitations).
+
+### Index location
+
+First match wins:
+
+1. `--index=<location>`
+2. `$XPM_INDEX`
+3. `index = "..."` in `~/.config/xpm/config.toml` (root key or `[registry]`)
+4. `[registries] default = "..."` in the project's `xpm.toml`
+5. **Default: `https://github.com/xphage-lang/Spore`** (cloned into the cache)
+
+A location may be a local directory, a `file://` path, or any git URL.
+
+## Project manifest — `xpm.toml`
+
+```toml
+[package]
+name        = "my-app"
+version     = "0.1.0"
+description = "My XPhage application"
+authors     = ["Your Name"]
+license     = "MIT"
+edition     = "2025"
+repository  = "https://github.com/you/my-app"   # used by publish
 
 [dependencies]
-net-http   = "1.2.0"
-data-json  = { version = "2.0.0", registry = "myorg" }
-local-math = { path = "../local-math" }
-neural-bci = { git = "github.com/AeonCoreX-Lab/xpm-registry", tag = "neural-bci@1.0.0" }
+# see the table above
 
-[dev-dependencies]
-xpm-test = "0.1.0"
+[build]
+entry = "src/main.xp"        # binary projects (default)
 
-[features]
-default = ["net"]
-net     = ["net-http"]
-neural  = ["neural-bci", "neural-lsl"]
+[lib]
+path  = "src/lib.xh"         # library packages (default)
 
-[workspace]
-members = ["packages/*"]
+[registries]
+default = "https://github.com/xphage-lang/Spore"
 ```
 
-## Registry
+The name is the spec's own: **`xpm.toml`**. (An earlier XPM draft used
+`XPhage.toml`; that name is still *read* as a legacy alias everywhere a
+manifest is loaded, but `xpm.toml` is the only name XPM writes.)
 
-Default registry: [`AeonCoreX-Lab/xpm-registry`](https://github.com/AeonCoreX-Lab/xpm-registry)
+## Lockfile — `xpm.lock`
 
-Tag format: `<package-name>@<version>`
-Assets: `<name>.xh` + `<name>.sha256`
+Written by `xpm add` / `xpm lock` / any build that had to re-resolve, and
+read directly by builds (no re-resolution while it satisfies the manifest —
+the guarantee of spec §13.7.3). Commit it to version control.
 
-## Building from Source
+```toml
+# Auto-generated by xpm. Commit this file for reproducible builds.
 
-```bash
-git clone https://github.com/AeonCoreX-Lab/xpm
-cd xpm
-cmake -S . -B build -DCMAKE_BUILD_TYPE=Release
-cmake --build build --parallel
-sudo cmake --install build
+[[package]]
+name    = "greeter"
+version = "0.1.0"
+source  = "git+file:///path/to/greeter"
+commit  = "41a32c22b6cce80b1dbd2fa30ac3680c888858a8"
+sha256  = "6d2fc7eb3817a890e4434593368a69fb57231edd8142f66c32b8ca4a8d6504d1"
 ```
+
+`source` is `registry+<index-location>`, `git+<url>`, or `path+<dir>` (the
+spec's single `registry` field cannot express git-direct dependencies, so
+XPM generalises it — documented deviation). The spec's `signature` field
+is omitted while signing is unimplemented.
+
+### Resolution: Minimal Version Selection
+
+Per spec §13.7, requirements are *minimums*. The resolver walks the
+requirement graph (reading each fetched package's own manifest for
+transitives), selects the highest requested minimum per package, then the
+**lowest** index version satisfying it — never the latest — except for a
+bare `xpm add <name>`, which explicitly requests the latest release and
+records it. Git dependencies are pinned by tag/rev when given, else by the
+commit resolved at lock time. Yanked index versions are never selected.
+
+### Tree checksum (the `sha256` values)
+
+The stdlib `crypt` module is a declared-only stub — XPhage has no working
+SHA-256 yet — so the digest is computed with the system `sha256sum(1)`
+(the same category of external tool as `git(1)`, which XPM also drives).
+The *algorithm* is XPM's and is stable — "tree checksum v1":
+
+```sh
+cd <dir>
+find . -type f ! -path './.git/*' ! -path './target/*' ! -name 'xpm.lock' -print0 \
+  | LC_ALL=C sort -z | xargs -0 -r sha256sum | sha256sum
+```
+
+i.e. SHA-256 of the sorted per-file `sha256sum` listing. Publish and
+add-from-index both compute it this way; a mismatch is a hard error.
+
+## Publishing
+
+`xpm publish` refuses — with the reason — unless **all** of these hold:
+the manifest has a name, description and license; the project is a git
+repository with at least one commit and a **clean** working tree
+(uncommitted `xpm.lock` changes included); the package compiles; the
+version is not already in the index; and a repository URL is known
+(`[package].repository` or a git remote named `origin`). It then computes
+the tree checksum, and writes/merges the entry at
+`<index>/packages/<name>.toml`, staging it with `git add` when the index
+is a git working copy.
+
+**Substitution:** the spec's flow opens an automated pull request against
+the hosted registry. That needs hosting-platform automation that does not
+exist yet, so v0.1.0 writes into a local index working copy (which may be
+the cached clone of the default index) and leaves commit/push/PR to you.
+
+## Implementation notes
+
+- **Language: XPhage.** The brief anticipated a possible blocker — no
+  process-exec primitive — but the stdlib has one: `os_exec` (shell
+  command → exit code, output inherited). Output *capture* uses the
+  standard idiom for `system()`-style APIs (redirect to a temp file, read
+  it back); compiler invocations deliberately use the inherited-output
+  form so errors reach you verbatim. TOML parsing is XPM's own subset
+  parser (`src/toml.xh`): sections, strings, arrays, inline tables, and
+  `[[array]]` block splitting — enough for manifests, locks and index
+  entries.
+- Layout: `src/main.xp` (model, resolver, compiler bridge, commands),
+  `src/toml.xh` (TOML subset), `src/util.xh` (shell/git/version helpers),
+  `xpm` (launcher), `tests/run_e2e.sh` (offline end-to-end suite).
+- Cache: `$XPM_CACHE_DIR` or `~/.cache/xpm/` — `pkg/<name>@<commit>/`
+  immutable checkouts, `index/` for cloned indexes, `tmp/` scratch.
+
+## Limitations (v0.1.0, honestly)
+
+- **No signatures.** The spec's Ed25519 signing is not implemented: the
+  stdlib has no working cryptography (`crypt` is a stub), and inventing
+  crypto was explicitly out of bounds. Checksums are mandatory and
+  verified; `pub_key`/`signature` fields are simply absent. This is the
+  first thing to add once `crypt` is real.
+- **Not yet implemented commands** (spec §13 lists the full surface):
+  `update`, `search`, `test`, `clean`, `verify`, `audit`, `yank`, `tree`,
+  `vendor`, `doctor`, `registry add`, workspaces, feature flags.
+- Publish writes to a local index working copy only — no PR automation,
+  no pushing.
+- A package contributes the `.xh` files in its `src/` (non-recursive)
+  plus its `[lib]` entry; multi-directory package layouts are not
+  modelled yet.
+- `xphage_min` in published entries is recorded as `0.1.0`: the compiler's
+  `--version` banner still carries a stale pre-release version string
+  (a known compiler-tree issue), so XPM records the ecosystem release it
+  targets instead of parsing the banner.
+- Version requirements are minimums with an optional `=` exact pin;
+  richer range syntax (`>=`, `<`, `~`) is not parsed.
+- Tested on Linux with the transpiler backend as default; `--backend`
+  passes through to the compiler.
+
+## Tests
+
+```sh
+XPHAGE_HOME=/path/to/XPhage tests/run_e2e.sh
+```
+
+Fully offline (file:// git remotes, local index directory): scaffolding,
+argv passthrough, library creation, git dependencies, transitive
+resolution, locking (exact commit + checksum), publishing, publish
+refusals (dirty tree, duplicate version), index resolution by name,
+exact-version adds, remove, and check. Prints PASS/FAIL per step and
+exits non-zero on failure.
 
 ## License
 
-MIT — © AeonCoreX Lab
+XPM is an official project of AeonCoreX and part of the XPhage
+ecosystem. It is free software, licensed under the GNU Affero General
+Public License v3.0 (AGPL-3.0). See [LICENSE](LICENSE) for the full
+text.
