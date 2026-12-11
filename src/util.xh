@@ -62,6 +62,26 @@ pulse status(label: str, msg: str) -> void {
     eprintln(f"{pad}{label} {msg}")
 }
 
+// Elapsed wall time since start_ms (os_time_ms), cargo-style:
+// "0.42s" under a minute, "1m 05s" above it. Hundredths are
+// truncated, never rounded up, so the printed time never
+// overstates how long the build took.
+pulse elapsed_str(start_ms: int) -> str {
+    shadow ms = os_time_ms() - start_ms
+    if ms < 0 { ms = 0 }
+    atom secs = ms / 1000
+    if secs >= 60 {
+        shadow rest = secs % 60
+        shadow pad = ""
+        if rest < 10 { pad = "0" }
+        return f"{secs / 60}m {pad}{rest}s"
+    }
+    shadow centi = (ms % 1000) / 10
+    shadow pad2 = ""
+    if centi < 10 { pad2 = "0" }
+    return f"{secs}.{pad2}{centi}s"
+}
+
 // ---- platform -----------------------------------------------
 
 pulse is_windows() -> bool {
