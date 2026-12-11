@@ -49,6 +49,19 @@ pulse env_or(key: str, fallback: str) -> str {
     return out
 }
 
+// Cargo-style progress line on stderr (stdout stays clean for
+// scripts): a right-aligned verb, then the detail, e.g.
+// "    Fetching from Spore registry". Set XPM_QUIET=1 to
+// silence progress output (errors and warnings still show).
+pulse status(label: str, msg: str) -> void {
+    if env_or("XPM_QUIET", "") == "1" { return }
+    shadow pad = ""
+    while pad.len() + label.len() < 12 {
+        pad = pad + " "
+    }
+    eprintln(f"{pad}{label} {msg}")
+}
+
 // ---- platform -----------------------------------------------
 
 pulse is_windows() -> bool {
