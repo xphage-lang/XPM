@@ -23,12 +23,12 @@ of the release notes, not an afterthought.
 
 ## [Unreleased]
 
-The first release of XPM, the package manager for the
-[XPhage](https://github.com/xphage-lang/XPhage) programming
-language, matching the first stable compiler release. XPM is
-**written in XPhage itself** and treats the compiler as an
-external tool, discovered via `--compiler`, `$XPM_XPHAGE`,
-`$XPHAGE_HOME`, or `PATH`.
+XPM v0.1.1 — a small, focused release since
+[v0.1.0](https://github.com/xphage-lang/XPM/releases/tag/v0.1.0):
+Cargo-style progress output so fetching and building no longer
+happen in silence, and a fix so git dependencies work from any
+git host, not only GitHub-shaped remotes. No command, manifest
+or lockfile format changes.
 
 ### Added
 
@@ -48,10 +48,47 @@ external tool, discovered via `--compiler`, `$XPM_XPHAGE`,
   compile prints no `Finished` line. `XPM_QUIET=1` silences
   these lines too.
 
+### Fixed
+
 - Any-git-platform URLs: scp-style `user@host:path` remotes
-  (GitLab, Codeberg/Gitea, self-hosted) are recognised for
+  (GitLab, Codeberg/Gitea, self-hosted) are now recognised for
   direct git dependencies and index locations, not only
-  `git@` GitHub-style remotes.
+  `git@` GitHub-style remotes, and a bare scp-style URL is no
+  longer misread as a `<name>@<url>` dependency spec.
+
+### Known gaps
+
+- **No package signatures yet.** The ecosystem specification's
+  Ed25519 signing is not implemented (the stdlib `crypt` module
+  is still a stub); integrity rests on mandatory SHA-256
+  checksums and exact commit pins, which are verified.
+- Commands from the full specification surface not yet
+  implemented: `update`, `search`, `test`, `clean`, `verify`,
+  `audit`, `yank`, `tree`, `vendor`, `doctor`, `registry add`,
+  workspaces, feature flags.
+- Publishing writes to a local index working copy only — no PR
+  automation, no pushing.
+- Version requirements are minimums with an optional `=` exact
+  pin; richer range syntax is not parsed yet.
+- Developed and tested on Linux (x86_64 + ARM64 e2e in CI);
+  macOS and Windows (x86_64 + ARM64) are smoke-tested in CI
+  (`new` + `build` + `run` a hello project), not yet by the
+  full e2e suite. A package tree containing symlinks hashes
+  by following them (the stdlib cannot detect symlinks), and
+  a Windows checkout with `core.autocrlf` enabled can hash
+  differently from the same commit on POSIX — XPM's own
+  fetches clone with `core.autocrlf=false` to avoid that.
+
+## [0.1.0] - 2026-12-11
+
+The first release of XPM, the package manager for the
+[XPhage](https://github.com/xphage-lang/XPhage) programming
+language, matching the first stable compiler release. XPM is
+**written in XPhage itself** and treats the compiler as an
+external tool, discovered via `--compiler`, `$XPM_XPHAGE`,
+`$XPHAGE_HOME`, or `PATH`.
+
+### Added
 
 - XPM is a **component of xforge**, the unified installer (the
   rustup model): `xforge install` installs the compiler and
@@ -111,26 +148,3 @@ external tool, discovered via `--compiler`, `$XPM_XPHAGE`,
   `ldd` output, if anything is unresolved. Linux CI puts
   the fetched compiler on `PATH` so the Spore validator
   launcher can find it in the release-archive layout.
-
-### Known gaps
-
-- **No package signatures yet.** The ecosystem specification's
-  Ed25519 signing is not implemented (the stdlib `crypt` module
-  is still a stub); integrity rests on mandatory SHA-256
-  checksums and exact commit pins, which are verified.
-- Commands from the full specification surface not yet
-  implemented: `update`, `search`, `test`, `clean`, `verify`,
-  `audit`, `yank`, `tree`, `vendor`, `doctor`, `registry add`,
-  workspaces, feature flags.
-- Publishing writes to a local index working copy only — no PR
-  automation, no pushing.
-- Version requirements are minimums with an optional `=` exact
-  pin; richer range syntax is not parsed yet.
-- Developed and tested on Linux (x86_64 + ARM64 e2e in CI);
-  macOS and Windows (x86_64 + ARM64) are smoke-tested in CI
-  (`new` + `build` + `run` a hello project), not yet by the
-  full e2e suite. A package tree containing symlinks hashes
-  by following them (the stdlib cannot detect symlinks), and
-  a Windows checkout with `core.autocrlf` enabled can hash
-  differently from the same commit on POSIX — XPM's own
-  fetches clone with `core.autocrlf=false` to avoid that.
