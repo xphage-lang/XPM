@@ -23,6 +23,8 @@ of the release notes, not an afterthought.
 
 ## [Unreleased]
 
+## [0.1.0] - 2026-12-11
+
 The first release of XPM, the package manager for the
 [XPhage](https://github.com/xphage-lang/XPhage) programming
 language, matching the first stable compiler release. XPM is
