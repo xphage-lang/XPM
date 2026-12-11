@@ -228,7 +228,14 @@ cd "$TMP"
 "$XPM" new app2 >/dev/null
 cd "$TMP/app2"
 export XPM_INDEX="$TMP/index"
-expect_out "xpm add <name> from index" "added greeter 0.1.0 (registry+" "$XPM" add greeter
+out=$("$XPM" add greeter 2>&1) && rc=0 || rc=$?
+if [ $rc -eq 0 ] && printf '%s' "$out" | grep -qF "added greeter 0.1.0 (registry+" \
+    && printf '%s' "$out" | grep -qF "Downloading greeter v0.1.0" \
+    && printf '%s' "$out" | grep -qF "Verifying checksum for greeter v0.1.0"; then
+    say_pass "xpm add <name> from index (cargo-style progress lines)"
+else
+    say_fail "xpm add <name> from index (rc=$rc; got: $out)"
+fi
 cat > src/main.xp <<'EOF'
 ~link "greeter"
 
@@ -243,7 +250,13 @@ expect_out "xpm check (consumer)" "check OK: app2 compiles" "$XPM" check
 cd "$TMP"
 "$XPM" new app4 >/dev/null
 cd "$TMP/app4"
-expect_out "xpm add <name>@=<version>" "added greeter 0.1.0" "$XPM" add "greeter@=0.1.0"
+out=$(XPM_QUIET=1 "$XPM" add "greeter@=0.1.0" 2>&1) && rc=0 || rc=$?
+if [ $rc -eq 0 ] && printf '%s' "$out" | grep -qF "added greeter 0.1.0" \
+    && ! printf '%s' "$out" | grep -qF "Downloading"; then
+    say_pass "xpm add <name>@=<version> (XPM_QUIET silences progress)"
+else
+    say_fail "xpm add <name>@=<version> quiet (rc=$rc; got: $out)"
+fi
 expect_out "xpm remove" "removed greeter" "$XPM" remove greeter
 if grep -q 'greeter =' xpm.toml; then
     say_fail "remove edits the manifest"
