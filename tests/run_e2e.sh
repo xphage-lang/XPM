@@ -75,12 +75,24 @@ out=$("$XPM" run -- alpha "two words" 2>&1) && rc=0 || rc=$?
 if [ $rc -eq 0 ] \
     && printf '%s' "$out" | grep -qF "Hello from hello!" \
     && printf '%s' "$out" | grep -qF "arg 1: alpha" \
-    && printf '%s' "$out" | grep -qF "arg 2: two words"; then
-    say_pass "xpm run passes argv through (incl. spaces)"
+    && printf '%s' "$out" | grep -qF "arg 2: two words" \
+    && printf '%s' "$out" | grep -qF "Compiling hello v0.1.0 (" \
+    && printf '%s' "$out" | grep -qE "Finished in [0-9]+\.[0-9][0-9]s" \
+    && printf '%s' "$out" | grep -qF "Running $TMP/hello/target/hello"; then
+    say_pass "xpm run passes argv through (incl. spaces, Compiling/Finished/Running lines)"
 else
     say_fail "xpm run argv passthrough (rc=$rc; got: $out)"
 fi
 check_file "build artifact in target/" "$TMP/hello/target/hello"
+out=$(XPM_QUIET=1 "$XPM" build 2>&1) && rc=0 || rc=$?
+if [ $rc -eq 0 ] \
+    && printf '%s' "$out" | grep -qF "built $TMP/hello/target/hello" \
+    && ! printf '%s' "$out" | grep -qF "Compiling" \
+    && ! printf '%s' "$out" | grep -qF "Finished"; then
+    say_pass "xpm build (XPM_QUIET silences Compiling/Finished)"
+else
+    say_fail "xpm build XPM_QUIET (rc=$rc; got: $out)"
+fi
 
 # ---------- 4. a library package ----------
 cd "$TMP"
@@ -115,7 +127,15 @@ gitc add -A
 gitc commit -qm "greeter 0.1.0"
 gitc tag v0.1.0
 GREETER_HEAD=$(git rev-parse HEAD)
-expect_out "xpm check (library)" "check OK: greeter compiles" "$XPM" check
+out=$("$XPM" check 2>&1) && rc=0 || rc=$?
+if [ $rc -eq 0 ] \
+    && printf '%s' "$out" | grep -qF "check OK: greeter compiles" \
+    && printf '%s' "$out" | grep -qF "Compiling greeter v0.1.0 (" \
+    && printf '%s' "$out" | grep -qE "Finished in [0-9]+\.[0-9][0-9]s"; then
+    say_pass "xpm check (library, Compiling/Finished lines)"
+else
+    say_fail "xpm check (library) (rc=$rc; got: $out)"
+fi
 
 # ---------- 5. consume via direct git dependency ----------
 cd "$TMP"
