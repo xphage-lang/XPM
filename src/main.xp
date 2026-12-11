@@ -331,7 +331,7 @@ pulse index_dir(loc: str) -> str {
         die(f"index directory not found: {p}")
     }
     if io_is_dir(loc) { return abspath(loc) }
-    if str_contains(loc, "://") || str_starts_with(loc, "git@") {
+    if looks_like_url(loc) && !is_abs_path(loc) {
         if !git_available() { die("git is required to fetch the index") }
         atom dest = path_join(path_join(cache_dir(), "index"), sanitize(loc))
         if io_is_dir(dest) {
@@ -1332,10 +1332,20 @@ pulse cmd_check(index_flag: str, backend: str) -> void {
 
 // ---------- commands: add / remove / list / lock ----------
 
+// A git location on ANY host (GitHub, GitLab, Codeberg/Gitea,
+// self-hosted): scheme URL, scp-style user@host:path, a .git
+// path, or a local path. Spore/XPM are git-based, not
+// GitHub-based; the default index merely happens to be hosted
+// on GitHub and is overridable.
 pulse looks_like_url(s: str) -> bool {
-    return str_contains(s, "://") || str_starts_with(s, "git@")
-        || str_ends_with(s, ".git") || is_abs_path(s)
-        || str_starts_with(s, ".")
+    if str_contains(s, "://") || str_ends_with(s, ".git")
+        || is_abs_path(s) || str_starts_with(s, ".") {
+        return true
+    }
+    atom at = str_find(s, "@")
+    atom colon = str_find(s, ":")
+    return at > 0 && colon > at + 1 && colon < str_len(s) - 1
+        && str_find(str_slice_to(s, colon), "/") < 0
 }
 
 pulse cmd_add(spec: str, tag: str, index_flag: str) -> void {
@@ -1344,7 +1354,13 @@ pulse cmd_add(spec: str, tag: str, index_flag: str) -> void {
     atom req = dep_new("")
     req.base = root
     shadow name = ""
-    atom at = str_find_last(spec, "@")
+    shadow at = str_find_last(spec, "@")
+    // A bare git URL first: scp-style user@host:path contains
+    // "@" and must not be read as <name>@<url>.
+    if looks_like_url(spec) && str_find(spec, "@") > 0
+        && str_find(spec, "://") < 0 {
+        at = 0
+    }
     shadow tail = ""
     if at > 0 { tail = str_slice_from(spec, at + 1) }
     if at > 0 && looks_like_url(tail) {
