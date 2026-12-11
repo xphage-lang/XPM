@@ -8,6 +8,16 @@
 // temp file and read the file back. That is deliberate, not a
 // workaround for a missing feature: os_exec's contract is
 // documented as "inherited, not captured".
+//
+// Portability: os_exec is system(), i.e. /bin/sh on POSIX and
+// cmd.exe on Windows. Every shell interaction below is written
+// for both: quoting, file removal/moving, directory links and
+// the tree checksum (pure XPhage SHA-256 -- no find/sha256sum)
+// all branch on is_windows() where the shells differ. Commands
+// XPM drives on Windows are git, the xphage compiler, the built
+// program, and cmd builtins (rmdir/move/mklink/attrib/where);
+// the compiler's own link step additionally needs g++ on PATH
+// (MSYS2), exactly as running xphage itself does on Windows.
 // ============================================================
 
 ~link "io"
@@ -39,12 +49,111 @@ pulse env_or(key: str, fallback: str) -> str {
     return out
 }
 
+// ---- platform -----------------------------------------------
+
+pulse is_windows() -> bool {
+    return os_platform() == "windows"
+}
+
+// Executable suffix for produced/discovered binaries.
+pulse exe_suffix() -> str {
+    if is_windows() { return ".exe" }
+    return ""
+}
+
+// True for an absolute path in either spelling: POSIX (/x),
+// Windows drive (C:\x or C:/x), or UNC (\\server\share).
+pulse is_abs_path(p: str) -> bool {
+    if str_starts_with(p, "/") { return true }
+    if str_starts_with(p, "\\\\") { return true }
+    if p.len() >= 3 && p.slice(1, 2) == ":"
+        && (p.slice(2, 3) == "/" || p.slice(2, 3) == "\\") {
+        atom c = p.slice(0, 1)
+        return (c >= "a" && c <= "z") || (c >= "A" && c <= "Z")
+    }
+    return false
+}
+
+// Last separator index (/ or \), or -1. The stdlib path_*
+// helpers only know '/', which is not enough for paths that
+// arrive in native Windows spelling (cwd, XPHAGE_HOME, ...).
+pulse last_sep(p: str) -> int {
+    shadow i = p.len() - 1
+    while i >= 0 {
+        atom c = p.slice(i, i + 1)
+        if c == "/" || c == "\\" { return i }
+        i -= 1
+    }
+    return 0 - 1
+}
+
+// Parent directory, either separator spelling. "" when there is
+// no parent in the string; "/" and "C:\" are their own parent
+// (so upward walks terminate by equality).
+pulse dir_name(p: str) -> str {
+    shadow n = p.len()
+    while n > 1 {
+        atom c = p.slice(n - 1, n)
+        if c != "/" && c != "\\" { break }
+        n -= 1
+    }
+    atom q = str_slice_to(p, n)
+    atom idx = last_sep(q)
+    if idx < 0 { return "" }
+    if idx == 0 { return str_slice_to(q, 1) }
+    if idx == 2 && q.slice(1, 2) == ":" { return str_slice_to(q, 3) }
+    return str_slice_to(q, idx)
+}
+
+// Last path component, either separator spelling.
+pulse base_name(p: str) -> str {
+    shadow n = p.len()
+    while n > 0 {
+        atom c = p.slice(n - 1, n)
+        if c != "/" && c != "\\" { break }
+        n -= 1
+    }
+    atom q = str_slice_to(p, n)
+    atom idx = last_sep(q)
+    if idx < 0 { return q }
+    return str_slice_from(q, idx + 1)
+}
+
+// Native Windows spelling of a path (for cmd.exe builtins,
+// which do not reliably accept forward slashes). Never apply
+// this to URLs or git refs -- only to filesystem paths handed
+// to rmdir/move/mklink/attrib.
+pulse win_path(p: str) -> str {
+    return str_replace(p, "/", "\\")
+}
+
 // ---- shell --------------------------------------------------
 
-// Wrap s in single quotes for /bin/sh. Embedded single quotes use
-// the standard '\'' escape.
+// Quote one argument for the platform shell. POSIX: single
+// quotes with the standard '\'' escape. Windows (cmd.exe +
+// the C runtime argv parser of the program being run): double
+// quotes, embedded double quotes backslash-escaped, and a
+// trailing backslash doubled so it cannot escape the closing
+// quote. (A literal %VAR% inside a Windows path would still be
+// expanded by cmd.exe; there is no reliable escape for that in
+// a system() command line, and such paths are vanishingly rare.)
 pulse sh_quote(s: str) -> str {
-    return "'" + str_replace(s, "'", "'\\''") + "'"
+    if !is_windows() {
+        return "'" + str_replace(s, "'", "'\\''") + "'"
+    }
+    shadow out = "\""
+    shadow i = 0
+    while i < s.len() {
+        atom c = s.slice(i, i + 1)
+        if c == "\"" {
+            out = out + "\\\""
+        } else {
+            out = out + c
+        }
+        i += 1
+    }
+    if str_ends_with(s, "\\") { out = out + "\\" }
+    return out + "\""
 }
 
 forge ShRes {
@@ -54,7 +163,14 @@ forge ShRes {
 
 // Run a shell command with output inherited (compiler errors and
 // build output reach the user verbatim). Returns the exit code.
+// On Windows the whole command gets one extra pair of quotes:
+// system() hands it to `cmd /c`, which strips the first and
+// last quote of a quoted command line -- without the extra
+// pair, `"C:\Program Files\hello.exe"` would lose its quotes
+// and break on the space (the same trick the compiler's own
+// run_command uses).
 pulse sh_run(cmd: str) -> int {
+    if is_windows() { return os_exec("\"" + cmd + "\"") }
     return os_exec(cmd)
 }
 
@@ -62,7 +178,12 @@ pulse sh_run(cmd: str) -> int {
 pulse sh_cap(cmd: str) -> ShRes {
     atom tmp = path_join(io_temp_dir(), f"xpm-cap-{os_pid()}.txt")
     atom full = cmd + " > " + sh_quote(tmp) + " 2>&1"
-    atom code = os_exec(full)
+    shadow code = 0
+    if is_windows() {
+        code = os_exec("\"" + full + "\"")
+    } else {
+        code = os_exec(full)
+    }
     shadow out = ""
     probe io_read(tmp) {
         diverge Result.Ok(s) -> { out = s }
@@ -124,7 +245,8 @@ pulse ensure_dir(path: str) -> void {
 
 // Absolute, normalized form of a possibly relative path.
 pulse abspath(p: str) -> str {
-    if str_starts_with(p, "/") { return path_normalize(p) }
+    if str_starts_with(p, "/") && !is_windows() { return path_normalize(p) }
+    if is_abs_path(p) { return p }
     shadow cwd = ""
     probe os_cwd() {
         diverge Result.Ok(c) -> { cwd = c }
@@ -133,30 +255,353 @@ pulse abspath(p: str) -> str {
     return path_normalize(path_join(cwd, p))
 }
 
+// Recursively remove a file or directory tree. Returns 0 on
+// success (including "was not there"). Best-effort by design:
+// callers use it for cache/temp cleanup, where a leftover is
+// untidy but not incorrect. NOTE: never point this at a tree
+// containing a directory junction/symlink to somewhere that
+// must survive -- remove the link first (remove_link), because
+// recursive shell deletion may follow it.
+pulse rm_rf(path: str) -> int {
+    if !io_exists(path) { return 0 }
+    if is_windows() {
+        if !io_is_dir(path) {
+            return sh_run("del /f /q " + sh_quote(win_path(path)))
+        }
+        // Git checkouts carry read-only pack files, which
+        // rmdir /s refuses; clear the attribute first.
+        sh_run("attrib -r " + sh_quote(win_path(path) + "\\*") + " /s /d")
+        return sh_run("rmdir /s /q " + sh_quote(win_path(path)))
+    }
+    return sh_run("rm -rf " + sh_quote(path))
+}
+
+// Move src to dst (replacing an existing dst file). Prefers
+// io_move (rename); falls back to the shell when rename cannot
+// (cross-volume, or a destination Windows will not overwrite).
+// Returns 0 on success.
+pulse mv_path(src: str, dst: str) -> int {
+    if io_is_file(dst) {
+        probe io_delete(dst) {
+            diverge Result.Ok(b) -> { }
+            diverge Result.Err(e) -> { }
+        }
+    }
+    shadow moved = false
+    probe io_move(src, dst) {
+        diverge Result.Ok(b) -> { moved = true }
+        diverge Result.Err(e) -> { moved = false }
+    }
+    if moved { return 0 }
+    if is_windows() {
+        return sh_run("move /y " + sh_quote(win_path(src)) + " " + sh_quote(win_path(dst)))
+    }
+    return sh_run("mv " + sh_quote(src) + " " + sh_quote(dst))
+}
+
+// Link directory `target` at `link`: a symlink on POSIX, a
+// junction on Windows (junctions need no admin rights or
+// developer mode, unlike Windows symlinks). Returns 0 on
+// success.
+pulse link_dir(target: str, link: str) -> int {
+    if is_windows() {
+        return sh_run("mklink /J " + sh_quote(win_path(link)) + " " + sh_quote(win_path(target)))
+    }
+    return sh_run("ln -s " + sh_quote(target) + " " + sh_quote(link))
+}
+
+// Remove a link created by link_dir, without touching its
+// target. On Windows plain `rmdir` (no /s) removes the
+// junction itself; on POSIX unlink removes the symlink.
+pulse remove_link(link: str) -> int {
+    if !io_exists(link) { return 0 }
+    if is_windows() {
+        return sh_run("rmdir " + sh_quote(win_path(link)))
+    }
+    shadow rc = 1
+    probe io_delete(link) {
+        diverge Result.Ok(b) -> { rc = 0 }
+        diverge Result.Err(e) -> { rc = 1 }
+    }
+    return rc
+}
+
+// ---- SHA-256 (pure XPhage) ----------------------------------
+//
+// The stdlib `crypt` module is still a declared-only stub, so
+// XPM carries its own SHA-256 (FIPS 180-4) over u64 words
+// masked to 32 bits. This is what makes the tree checksum
+// below work identically on every platform with no external
+// find/sort/sha256sum pipeline. Input is a str used as a byte
+// carrier (io_read_bytes is length-aware and NUL-safe), read
+// via byte_at; padding bytes are synthesized on the fly rather
+// than materialized.
+
+pulse sha_rotr(x: u64, n: u64) -> u64 {
+    // 32-bit rotate (words live in u64, masked to 32 bits).
+    return ((x >> n) | (x << (32u64 - n))) & 4294967295u64
+}
+
+// One message byte. With is_hex, `data` is a hex string and
+// byte i is the i-th hex pair -- that is how files containing
+// NUL bytes are hashed (see sha256_file_hex: io_read truncates
+// at the first NUL, a documented stdlib limitation, so binary
+// files reach the hash hex-encoded instead of raw).
+pulse sha_msg_byte(data: str, is_hex: bool, i: int) -> u64 {
+    if !is_hex { return cast(data.byte_at(i), u64) }
+    return cast(hex_val(cast(data.byte_at(i * 2), int)) * 16
+        + hex_val(cast(data.byte_at(i * 2 + 1), int)), u64)
+}
+
+pulse hex_val(c: int) -> int {
+    if c >= 48 && c <= 57 { return c - 48 }
+    if c >= 97 && c <= 102 { return c - 87 }
+    if c >= 65 && c <= 70 { return c - 55 }
+    return 0
+}
+
+// Byte i of the padded message: data, then 0x80, then zeros,
+// then the 64-bit big-endian bit length in the last 8 bytes.
+pulse sha_padded_byte(data: str, is_hex: bool, msglen: int, i: int, total: int) -> u64 {
+    if i < msglen { return sha_msg_byte(data, is_hex, i) }
+    if i == msglen { return 128u64 }
+    if i >= total - 8 {
+        atom bitlen = cast(msglen, u64) * 8u64
+        atom shift = cast((total - 1 - i) * 8, u64)
+        return (bitlen >> shift) & 255u64
+    }
+    return 0u64
+}
+
+pulse sha256_hex(data: str) -> str {
+    return sha256_core(data, false, data.len())
+}
+
+pulse sha256_of_hex(hex: str) -> str {
+    return sha256_core(hex, true, hex.len() / 2)
+}
+
+pulse sha256_core(data: str, is_hex: bool, msglen: int) -> str {
+    atom mask: u64 = 4294967295u64
+    // Round constants (cube roots of the first 64 primes).
+    atom k: Vec<u64> = spawn Vec<u64> { }
+    k.push(1116352408u64) k.push(1899447441u64) k.push(3049323471u64) k.push(3921009573u64)
+    k.push(961987163u64) k.push(1508970993u64) k.push(2453635748u64) k.push(2870763221u64)
+    k.push(3624381080u64) k.push(310598401u64) k.push(607225278u64) k.push(1426881987u64)
+    k.push(1925078388u64) k.push(2162078206u64) k.push(2614888103u64) k.push(3248222580u64)
+    k.push(3835390401u64) k.push(4022224774u64) k.push(264347078u64) k.push(604807628u64)
+    k.push(770255983u64) k.push(1249150122u64) k.push(1555081692u64) k.push(1996064986u64)
+    k.push(2554220882u64) k.push(2821834349u64) k.push(2952996808u64) k.push(3210313671u64)
+    k.push(3336571891u64) k.push(3584528711u64) k.push(113926993u64) k.push(338241895u64)
+    k.push(666307205u64) k.push(773529912u64) k.push(1294757372u64) k.push(1396182291u64)
+    k.push(1695183700u64) k.push(1986661051u64) k.push(2177026350u64) k.push(2456956037u64)
+    k.push(2730485921u64) k.push(2820302411u64) k.push(3259730800u64) k.push(3345764771u64)
+    k.push(3516065817u64) k.push(3600352804u64) k.push(4094571909u64) k.push(275423344u64)
+    k.push(430227734u64) k.push(506948616u64) k.push(659060556u64) k.push(883997877u64)
+    k.push(958139571u64) k.push(1322822218u64) k.push(1537002063u64) k.push(1747873779u64)
+    k.push(1955562222u64) k.push(2024104815u64) k.push(2227730452u64) k.push(2361852424u64)
+    k.push(2428436474u64) k.push(2756734187u64) k.push(3204031479u64) k.push(3329325298u64)
+    // Initial hash values (square roots of the first 8 primes).
+    atom h: Vec<u64> = spawn Vec<u64> { }
+    h.push(1779033703u64) h.push(3144134277u64) h.push(1013904242u64) h.push(2773480762u64)
+    h.push(1359893119u64) h.push(2600822924u64) h.push(528734635u64) h.push(1541459225u64)
+    atom total = ((msglen + 9 + 63) / 64) * 64
+    shadow block = 0
+    while block < total {
+        atom w: Vec<u64> = spawn Vec<u64> { }
+        shadow t = 0
+        while t < 16 {
+            atom j = block + t * 4
+            atom word = (sha_padded_byte(data, is_hex, msglen, j, total) << 24u64)
+                | (sha_padded_byte(data, is_hex, msglen, j + 1, total) << 16u64)
+                | (sha_padded_byte(data, is_hex, msglen, j + 2, total) << 8u64)
+                | sha_padded_byte(data, is_hex, msglen, j + 3, total)
+            w.push(word)
+            t += 1
+        }
+        while t < 64 {
+            atom x = w.get(t - 15)
+            atom y = w.get(t - 2)
+            atom s0 = sha_rotr(x, 7u64) ^ sha_rotr(x, 18u64) ^ (x >> 3u64)
+            atom s1 = sha_rotr(y, 17u64) ^ sha_rotr(y, 19u64) ^ (y >> 10u64)
+            w.push((w.get(t - 16) + s0 + w.get(t - 7) + s1) & mask)
+            t += 1
+        }
+        shadow a = h.get(0)
+        shadow b = h.get(1)
+        shadow c = h.get(2)
+        shadow d = h.get(3)
+        shadow e = h.get(4)
+        shadow f = h.get(5)
+        shadow g = h.get(6)
+        shadow hh = h.get(7)
+        shadow r = 0
+        while r < 64 {
+            atom big_s1 = sha_rotr(e, 6u64) ^ sha_rotr(e, 11u64) ^ sha_rotr(e, 25u64)
+            atom ch = (e & f) ^ ((e ^ mask) & g)
+            atom temp1 = (hh + big_s1 + ch + k.get(r) + w.get(r)) & mask
+            atom big_s0 = sha_rotr(a, 2u64) ^ sha_rotr(a, 13u64) ^ sha_rotr(a, 22u64)
+            atom maj = (a & b) ^ (a & c) ^ (b & c)
+            atom temp2 = (big_s0 + maj) & mask
+            hh = g
+            g = f
+            f = e
+            e = (d + temp1) & mask
+            d = c
+            c = b
+            b = a
+            a = (temp1 + temp2) & mask
+            r += 1
+        }
+        h.set(0, (h.get(0) + a) & mask)
+        h.set(1, (h.get(1) + b) & mask)
+        h.set(2, (h.get(2) + c) & mask)
+        h.set(3, (h.get(3) + d) & mask)
+        h.set(4, (h.get(4) + e) & mask)
+        h.set(5, (h.get(5) + f) & mask)
+        h.set(6, (h.get(6) + g) & mask)
+        h.set(7, (h.get(7) + hh) & mask)
+        block += 64
+    }
+    atom digits = "0123456789abcdef"
+    shadow out = ""
+    shadow hi = 0
+    while hi < 8 {
+        shadow shift = 28
+        while shift >= 0 {
+            atom nib = cast((h.get(hi) >> cast(shift, u64)) & 15u64, int)
+            out = out + digits.slice(nib, nib + 1)
+            shift -= 4
+        }
+        hi += 1
+    }
+    return out
+}
+
 // ---- tree checksum ------------------------------------------
 //
 // XPM tree checksum v1 (the value stored as `sha256` in xpm.lock
-// and in Spore index entries):
+// and in Spore index entries), defined by the pipeline it
+// originally used:
 //
 //   cd <dir>
 //   find . -type f ! -path './.git/*' ! -path './target/*' \
 //          ! -name 'xpm.lock' -print0 \
 //     | LC_ALL=C sort -z | xargs -0 -r sha256sum | sha256sum
 //
-// i.e. sha256 of the sorted per-file sha256sum listing. The
-// stdlib `crypt` module is a declared-only stub (no working
-// SHA-256 in XPhage yet), so the digest itself is computed by
-// the system sha256sum(1) -- the same category of external tool
-// as git(1), which XPM also drives. The ALGORITHM is XPM's and
-// is stable: publish and verify use this exact pipeline.
-// Returns "" when the digest could not be computed.
+// i.e. sha256 of the sorted per-file listing, each line
+// "<sha256>  ./relative/path\n" (two spaces, as sha256sum
+// prints). It is now computed in pure XPhage (sha256_hex above
+// + a recursive io_list_dir walk) so it works identically on
+// Windows, where find/sort/sha256sum do not exist; the output
+// is byte-for-byte the pipeline's for ordinary trees, binary
+// files included (verified against the pipeline in tests).
+// Two honest divergences for exotic trees: symlinks are
+// followed (the stdlib cannot detect them; find -type f
+// skipped them), and file names containing backslash/newline
+// are not escaped the way GNU sha256sum escapes them. Returns
+// "" when a file or directory in the tree could not be read.
+
+// SHA-256 of a file's exact bytes, "" on error. Fast path:
+// io_read_bytes, exact for any file without NUL bytes. A file
+// whose size exceeds the read length contains a NUL (io_read
+// truncates there -- documented in library/io), so it is
+// hex-encoded by an inbox tool (od on POSIX, certutil on
+// Windows) and hashed from the hex. That keeps the tree
+// checksum byte-exact for binary files too, at the cost of one
+// external command for those files only.
+pulse sha256_file_hex(path: str) -> str {
+    shadow content = ""
+    shadow ok = true
+    probe io_read_bytes(path) {
+        diverge Result.Ok(s) -> { content = s }
+        diverge Result.Err(e) -> { ok = false }
+    }
+    if !ok { return "" }
+    shadow size = content.len()
+    probe io_size(path) {
+        diverge Result.Ok(n) -> { size = n }
+        diverge Result.Err(e) -> { ok = false }
+    }
+    if !ok { return "" }
+    if size == content.len() { return sha256_hex(content) }
+    shadow hex = ""
+    if is_windows() {
+        atom tmp = path_join(io_temp_dir(), f"xpm-hex-{os_pid()}.txt")
+        atom r = sh_cap("certutil -encodehex -f " + sh_quote(win_path(path))
+            + " " + sh_quote(win_path(tmp)) + " 12")
+        if r.code != 0 { return "" }
+        atom raw = read_file_or(tmp, "")
+        probe io_delete(tmp) {
+            diverge Result.Ok(b) -> { }
+            diverge Result.Err(e) -> { }
+        }
+        if raw == "" { return "" }
+        // Raw hex, possibly line-wrapped; join the trimmed
+        // lines. (Not str_replace: it is quadratic on the
+        // hundreds of KB a binary file hex-encodes to.)
+        atom lines = str_split_lines(raw)
+        shadow li = 0
+        while li < lines.len() {
+            hex = hex + str_trim(lines.get(li))
+            li += 1
+        }
+    } else {
+        // tr strips od's spacing in the shell, for the same
+        // quadratic-str_replace reason.
+        atom r = sh_cap("od -An -tx1 -v -- " + sh_quote(path)
+            + " | tr -d '[:space:]'")
+        if r.code != 0 { return "" }
+        hex = str_trim(r.out)
+    }
+    // What remains must be exactly 2*size hex digits, or the
+    // encoder's output is not what we expect and the checksum
+    // must fail loud, not guess.
+    if hex.len() != size * 2 { return "" }
+    return sha256_of_hex(hex)
+}
+
+// Collect "./relative/path" for every file under dir, applying
+// the v1 exclusions: top-level .git/ and target/ directories,
+// and xpm.lock at any depth. False on a read error.
+pulse tree_collect(dir: str, prefix: str, out: mut_ref Vec<str>) -> bool {
+    shadow names: Vec<str> = spawn Vec<str> { }
+    shadow ok = true
+    probe io_list_dir(dir) {
+        diverge Result.Ok(ns) -> { names = ns }
+        diverge Result.Err(e) -> { ok = false }
+    }
+    if !ok { return false }
+    shadow i = 0
+    while i < names.len() {
+        atom name = names.get(i)
+        i += 1
+        if name == "" || name == "." || name == ".." { continue }
+        atom full = path_join(dir, name)
+        if io_is_dir(full) {
+            if prefix == "" && (name == ".git" || name == "target") { continue }
+            if !tree_collect(full, prefix + name + "/", out) { return false }
+        } elif io_is_file(full) {
+            if name != "xpm.lock" { out.push("./" + prefix + name) }
+        }
+    }
+    return true
+}
+
 pulse tree_sha256(dir: str) -> str {
-    atom cmd = "cd " + sh_quote(dir)
-        + " && find . -type f ! -path './.git/*' ! -path './target/*' ! -name 'xpm.lock' -print0"
-        + " | LC_ALL=C sort -z | xargs -0 -r sha256sum | sha256sum"
-    atom out = sh_out(cmd)
-    if str_len(out) < 64 { return "" }
-    return str_slice(out, 0, 64)
+    atom files: Vec<str> = spawn Vec<str> { }
+    if !tree_collect(dir, "", files) { return "" }
+    atom sorted = sort_strs(files)
+    shadow listing = ""
+    shadow i = 0
+    while i < sorted.len() {
+        atom rel = sorted.get(i)
+        i += 1
+        atom digest = sha256_file_hex(path_join(dir, str_slice_from(rel, 2)))
+        if digest == "" { return "" }
+        listing = listing + digest + "  " + rel + "\n"
+    }
+    return sha256_hex(listing)
 }
 
 // ---- git ----------------------------------------------------
@@ -250,30 +695,49 @@ pulse ver_str(v: ref VNum) -> str {
 
 // ---- string lists -------------------------------------------
 
-// Insertion sort of a Vec<str> (byte-wise). Small inputs only --
-// dependency file lists and key sets.
+// Merge sort of a Vec<str> (byte-wise, matching LC_ALL=C sort
+// for the tree checksum). Dependency file lists, key sets and
+// tree file lists all come through here, so it must not be
+// quadratic on a large package tree.
 pulse sort_strs(v: ref Vec<str>) -> Vec<str> {
-    atom out: Vec<str> = spawn Vec<str> { }
+    if v.len() < 2 {
+        atom out: Vec<str> = spawn Vec<str> { }
+        shadow i = 0
+        while i < v.len() {
+            out.push(v.get(i))
+            i += 1
+        }
+        return out
+    }
+    atom mid = v.len() / 2
+    atom left: Vec<str> = spawn Vec<str> { }
+    atom right: Vec<str> = spawn Vec<str> { }
     shadow i = 0
     while i < v.len() {
-        out.push(v.get(i))
+        if i < mid { left.push(v.get(i)) } else { right.push(v.get(i)) }
         i += 1
     }
-    shadow a = 1
-    while a < out.len() {
-        atom key = out.get(a)
-        shadow b = a - 1
-        shadow done = false
-        while b >= 0 && !done {
-            if out.get(b) > key {
-                out.set(b + 1, out.get(b))
-                b -= 1
-            } else {
-                done = true
-            }
+    atom ls = sort_strs(left)
+    atom rs = sort_strs(right)
+    atom out: Vec<str> = spawn Vec<str> { }
+    shadow a = 0
+    shadow b = 0
+    while a < ls.len() && b < rs.len() {
+        if ls.get(a) <= rs.get(b) {
+            out.push(ls.get(a))
+            a += 1
+        } else {
+            out.push(rs.get(b))
+            b += 1
         }
-        out.set(b + 1, key)
+    }
+    while a < ls.len() {
+        out.push(ls.get(a))
         a += 1
+    }
+    while b < rs.len() {
+        out.push(rs.get(b))
+        b += 1
     }
     return out
 }

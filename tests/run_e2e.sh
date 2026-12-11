@@ -3,8 +3,9 @@
 #
 # Fully offline: all git remotes are file:// URLs and the
 # Spore index is a local directory. Requires an xphage
-# compiler: $XPHAGE_HOME must point at a compiler tree with
-# build/llvm/xphage or build/std/xphage (or set XPM_XPHAGE).
+# compiler: $XPHAGE_HOME must point at an extracted XPhage
+# release archive (bin/xphage) or a compiler source tree
+# (build/llvm/xphage or build/std/xphage), or set XPM_XPHAGE.
 #
 # Prints PASS/FAIL per step; exits non-zero if any step fails.
 # The scratch directory is kept (and printed) on failure.
@@ -16,7 +17,7 @@ if [ -z "${XPHAGE_HOME:-}" ]; then
     XPHAGE_HOME="$HOME/workspace/xphage_analysis/X-Phage"
 fi
 export XPHAGE_HOME
-if [ ! -x "$XPHAGE_HOME/build/llvm/xphage" ] && [ ! -x "$XPHAGE_HOME/build/std/xphage" ]; then
+if [ ! -x "$XPHAGE_HOME/bin/xphage" ] && [ ! -x "$XPHAGE_HOME/build/llvm/xphage" ] && [ ! -x "$XPHAGE_HOME/build/std/xphage" ]; then
     echo "FAIL: no xphage compiler under $XPHAGE_HOME (set XPHAGE_HOME)"
     exit 1
 fi

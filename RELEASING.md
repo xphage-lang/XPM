@@ -38,19 +38,31 @@ That is all. `.github/workflows/release.yml` then:
    `src/main.xp`, extracts the `[Unreleased]` notes, and fails
    in seconds if either check fails, before any build starts.
 2. **Build** — builds the `xpm` binary natively per platform
-   with a seed compiler checked out from `xphage-lang/XPhage`
-   (transpiler backend, same as CI), smoke-tests it
-   (`xpm version`, `xpm help`), and packages
-   `xpm-<version>-<triple>.tar.gz` (binary + README +
-   CHANGELOG + LICENSE + BUILD-INFO):
+   with the **latest official XPhage release** for that
+   platform, downloaded from `xphage-lang/XPhage` and verified
+   against its `SHA256SUMS` by `scripts/fetch-xphage.sh`
+   (fail-loud: a failed lookup or checksum fails the release;
+   there is no fallback to building the compiler from source,
+   which would ship an XPM built by a compiler users do not
+   have). Each binary is smoke-tested (`xpm version`,
+   `xpm help`; on Windows also `xpm new` + `xpm run` a hello
+   project and running without MSYS2 on `PATH`), then packaged
+   as `xpm-<version>-<triple>.tar.gz` — Windows:
+   `xpm-<version>-<triple>.zip` with `xpm.exe` plus its bundled
+   MinGW runtime DLLs — containing binary + README + CHANGELOG
+   + LICENSE + BUILD-INFO (which records the XPhage release
+   version used):
    - `x86_64-unknown-linux-gnu` (ubuntu-24.04)
+   - `aarch64-unknown-linux-gnu` (ubuntu-24.04-arm)
    - `aarch64-apple-darwin` (macos-15)
    - `x86_64-apple-darwin` (macos-15-intel)
+   - `x86_64-pc-windows-gnu` (windows-2022)
+   - `aarch64-pc-windows-gnullvm` (windows-11-arm)
 
-   Windows is deliberately not built yet: xpm drives git and
-   the compiler through POSIX shell assumptions and has never
-   been run on Windows. It gets an archive once it is
-   smoke-tested there — not before.
+   Windows needs MSYS2 on the runner only for the `g++` the
+   compiler's link step invokes and for `unzip`; the compiler
+   itself is the official release binary. CI uses the same
+   latest-release fetch on every platform.
 3. **GitHub Release** — collects the archives, writes
    `SHA256SUMS`, and publishes the release titled
    `XPM v<version>` with install instructions, the asset

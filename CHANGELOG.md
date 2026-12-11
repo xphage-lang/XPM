@@ -32,6 +32,26 @@ external tool, discovered via `--compiler`, `$XPM_XPHAGE`,
 
 ### Added
 
+- **Windows and Linux ARM64 support.** Release archives now
+  cover the same six platforms as the XPhage compiler: Linux
+  x86_64 + ARM64, macOS arm64 + x86_64, and Windows x86_64 +
+  ARM64 (`.zip` with `xpm.exe` plus its bundled MinGW runtime
+  DLLs). The shell layer is cmd.exe-aware (quoting, `rmdir` /
+  `move` / `mklink /J` junction staging, `.exe` handling,
+  drive-letter paths), and the tree checksum is computed in
+  pure XPhage (own SHA-256 implementation) instead of the
+  POSIX `find | sort | sha256sum` pipeline, producing
+  byte-identical checksums on every platform. On Windows,
+  building programs needs `git` and MSYS2 `g++` on `PATH`
+  (the same requirement as running xphage itself there).
+- Compiler discovery accepts the extracted **release-archive
+  layout** (`$XPHAGE_HOME/bin/xphage[.exe]`) in addition to a
+  compiler source tree, in both `xpm` itself and the POSIX
+  launcher. CI and the release workflow build XPM with the
+  **latest official XPhage release** for each platform
+  (checksum-verified against its `SHA256SUMS`, fail-loud)
+  instead of a from-source seed compiler.
+
 - Publish now carries Spore site metadata from `xpm.toml` into the
   registry entry: `keywords`, `homepage`, `publisher` (falling back to
   `authors[0]`), and `xphage_min`; re-publishing preserves
@@ -65,5 +85,11 @@ external tool, discovered via `--compiler`, `$XPM_XPHAGE`,
   automation, no pushing.
 - Version requirements are minimums with an optional `=` exact
   pin; richer range syntax is not parsed yet.
-- Developed and tested on Linux; macOS is smoke-tested in CI,
-  Windows is not yet supported or verified.
+- Developed and tested on Linux (x86_64 + ARM64 e2e in CI);
+  macOS and Windows (x86_64 + ARM64) are smoke-tested in CI
+  (`new` + `build` + `run` a hello project), not yet by the
+  full e2e suite. A package tree containing symlinks hashes
+  by following them (the stdlib cannot detect symlinks), and
+  a Windows checkout with `core.autocrlf` enabled can hash
+  differently from the same commit on POSIX — XPM's own
+  fetches clone with `core.autocrlf=false` to avoid that.

@@ -173,7 +173,7 @@ pulse find_root() -> str {
     shadow guard = 0
     while guard < 200 {
         if manifest_path(dir) != "" { return dir }
-        atom parent = path_dirname(dir)
+        atom parent = dir_name(dir)
         if parent == dir || parent == "" { die("no xpm.toml found in this or any parent directory (run `xpm new <name>` to create a project)") }
         dir = parent
         guard += 1
@@ -320,7 +320,13 @@ pulse index_dir(loc: str) -> str {
         die("no Spore index configured: set XPM_INDEX, pass --index <dir>, add index = \"...\" to ~/.config/xpm/config.toml, or set [registries] default in xpm.toml")
     }
     if str_starts_with(loc, "file://") {
-        atom p = str_slice_from(loc, 7)
+        shadow p = str_slice_from(loc, 7)
+        // file:///C:/path -> /C:/path; drop the leading slash
+        // before a Windows drive letter.
+        if is_windows() && p.len() >= 3 && p.slice(2, 3) == ":"
+            && str_starts_with(p, "/") {
+            p = str_slice_from(p, 1)
+        }
         if io_is_dir(p) { return abspath(p) }
         die(f"index directory not found: {p}")
     }
@@ -333,7 +339,7 @@ pulse index_dir(loc: str) -> str {
             return dest
         }
         ensure_dir(path_join(cache_dir(), "index"))
-        atom r = sh_cap("git clone --quiet " + sh_quote(loc) + " " + sh_quote(dest))
+        atom r = sh_cap("git -c core.autocrlf=false clone --quiet " + sh_quote(loc) + " " + sh_quote(dest))
         if r.code != 0 { die(f"cannot clone index {loc}:\n{r.out}") }
         return dest
     }
@@ -395,26 +401,28 @@ pulse fetch_git(url: str, gitref: str, name: str) -> FetchRes {
     ensure_dir(tmpdir)
     ensure_dir(path_join(cache, "pkg"))
     atom tmp = path_join(tmpdir, f"clone-{os_pid()}-{name}")
-    atom r = sh_cap("git clone --quiet " + sh_quote(url) + " " + sh_quote(tmp))
+    // core.autocrlf=false: the checkout must be byte-identical
+    // on Windows and POSIX, or tree checksums would differ by
+    // platform for the same commit.
+    atom r = sh_cap("git -c core.autocrlf=false clone --quiet " + sh_quote(url) + " " + sh_quote(tmp))
     if r.code != 0 { die(f"cannot clone {url}:\n{r.out}") }
     if gitref != "" {
         atom co = git_cap(tmp, "checkout --quiet " + sh_quote(gitref))
         if co.code != 0 {
-            sh_run("rm -rf " + sh_quote(tmp))
+            rm_rf(tmp)
             die(f"cannot check out {gitref} in {url}:\n{co.out}")
         }
     }
     atom commit = git_head(tmp)
     if commit == "" {
-        sh_run("rm -rf " + sh_quote(tmp))
+        rm_rf(tmp)
         die(f"cannot determine HEAD commit of {url}")
     }
     atom final = path_join(path_join(cache, "pkg"), name + "@" + commit)
     if io_is_dir(final) {
-        sh_run("rm -rf " + sh_quote(tmp))
+        rm_rf(tmp)
     } else {
-        atom mv = sh_run("mv " + sh_quote(tmp) + " " + sh_quote(final))
-        if mv != 0 { die(f"cannot move clone into cache at {final}") }
+        if mv_path(tmp, final) != 0 { die(f"cannot move clone into cache at {final}") }
     }
     return spawn FetchRes { dir: final, commit: commit }
 }
@@ -469,7 +477,7 @@ pulse check_pkg_name(want: str, man: ref PkgManifest, where: str) -> void {
 
 pulse resolve_path_dep(ctx: mut_ref Ctx, queue: mut_ref Vec<DepReq>, req: ref DepReq) -> void {
     shadow dir = req.path
-    if !str_starts_with(dir, "/") { dir = abspath(path_join(req.base, dir)) }
+    if !is_abs_path(dir) { dir = abspath(path_join(req.base, dir)) }
     if !io_is_dir(dir) { die(f"path dependency '{req.name}' not found: {dir}") }
     atom man = manifest_load(dir)
     check_pkg_name(req.name, man, dir)
@@ -737,7 +745,7 @@ pulse lock_satisfies(man: ref PkgManifest, locks: ref Vec<LockPkg>) -> bool {
                 found = true
                 if req.path != "" {
                     shadow dir = req.path
-                    if !str_starts_with(dir, "/") { dir = abspath(path_join(req.base, dir)) }
+                    if !is_abs_path(dir) { dir = abspath(path_join(req.base, dir)) }
                     if lp.source != "path+" + dir { found = false }
                 } elif req.git != "" {
                     if lp.source != "git+" + req.git { found = false }
@@ -851,6 +859,11 @@ pulse ensure_resolved(root: str, man: ref PkgManifest, index_flag: str) -> Vec<R
 
 // ---------- compiler bridge ----------
 
+// Compiler discovery, first match wins: $XPM_XPHAGE, then
+// under $XPHAGE_HOME the release-archive layout
+// (bin/xphage[.exe]) and the source-tree layouts
+// (build/llvm, build/std), then PATH (`where` on Windows,
+// `command -v` on POSIX).
 pulse xphage_bin() -> str {
     atom e = env_or("XPM_XPHAGE", "")
     if e != "" {
@@ -859,12 +872,28 @@ pulse xphage_bin() -> str {
     }
     atom home = env_or("XPHAGE_HOME", "")
     if home != "" {
-        atom a = path_join(path_join(path_join(home, "build"), "llvm"), "xphage")
+        atom exe = "xphage" + exe_suffix()
+        atom a = path_join(path_join(home, "bin"), exe)
         if io_is_file(a) { return a }
-        atom b = path_join(path_join(path_join(home, "build"), "std"), "xphage")
+        atom b = path_join(path_join(path_join(home, "build"), "llvm"), exe)
         if io_is_file(b) { return b }
+        atom c = path_join(path_join(path_join(home, "build"), "std"), exe)
+        if io_is_file(c) { return c }
     }
-    atom p = sh_out("command -v xphage")
+    shadow p = ""
+    if is_windows() {
+        // `where` prints one match per line; take the first.
+        // (On no match it exits nonzero and prints INFO to
+        // stderr, which capture would otherwise mistake for a
+        // path -- hence the exit-code check.)
+        atom r = sh_cap("where xphage")
+        if r.code == 0 {
+            atom lines = str_split_lines(r.out)
+            if lines.len() > 0 { p = str_trim(lines.get(0)) }
+        }
+    } else {
+        p = sh_out("command -v xphage")
+    }
     if p != "" { return p }
     die("cannot find the xphage compiler: set XPM_XPHAGE or XPHAGE_HOME (see the README in the xpm repository)")
     return ""
@@ -873,8 +902,11 @@ pulse xphage_bin() -> str {
 pulse xphage_home(bin: str) -> str {
     atom h = env_or("XPHAGE_HOME", "")
     if h != "" { return h }
-    // <home>/build/<flavor>/xphage -> <home>
-    return path_dirname(path_dirname(path_dirname(bin)))
+    // <home>/bin/xphage[.exe] (release archive) -> <home>;
+    // <home>/build/<flavor>/xphage (source tree) -> <home>.
+    atom parent = dir_name(bin)
+    if base_name(parent) == "bin" { return dir_name(parent) }
+    return dir_name(dir_name(parent))
 }
 
 // Full paths of the entries of a directory (names joined back
@@ -887,7 +919,7 @@ pulse list_dir_paths(dir: str) -> Vec<str> {
             while i < names.len() {
                 atom n = names.get(i)
                 if n != "" && n != "." && n != ".." {
-                    if str_starts_with(n, "/") {
+                    if is_abs_path(n) {
                         out.push(n)
                     } else {
                         out.push(path_join(dir, n))
@@ -1008,7 +1040,7 @@ pulse compile_files(files: ref Vec<str>, entry: str, staging: str, backend: str)
     atom bin = xphage_bin()
     atom home = xphage_home(bin)
     if !io_is_dir(path_join(home, "library")) {
-        die(f"XPHAGE_HOME ({home}) does not contain a library/ directory; XPM v0.1.0 expects a compiler source tree")
+        die(f"XPHAGE_HOME ({home}) does not contain a library/ directory; expected an extracted XPhage release archive or a compiler source tree")
     }
     atom roots: Vec<str> = spawn Vec<str> { }
     shadow ri = 0
@@ -1019,12 +1051,49 @@ pulse compile_files(files: ref Vec<str>, entry: str, staging: str, backend: str)
     roots.push(entry)
     atom std = stdlib_files(home, roots)
     ensure_dir(staging)
+    // Stage xprt/ next to the output (symlink on POSIX,
+    // junction on Windows): the compiler's link step looks for
+    // it relative to the working directory as well as under
+    // XPHAGE_HOME. Best-effort on Windows, where XPHAGE_HOME
+    // (set below) already covers the lookup if mklink fails.
     atom xlink = path_join(staging, "xprt")
     if !io_exists(xlink) {
-        atom rc = sh_run("ln -s " + sh_quote(path_join(home, "xprt")) + " " + sh_quote(xlink))
-        if rc != 0 { die(f"cannot stage the xprt runtime into {staging}") }
+        atom rc = link_dir(path_join(home, "xprt"), xlink)
+        if rc != 0 && !is_windows() {
+            die(f"cannot stage the xprt runtime into {staging}")
+        }
+        if rc != 0 {
+            warn(f"could not create the xprt junction in {staging}; relying on XPHAGE_HOME")
+        }
     }
-    shadow cmd = "cd " + sh_quote(staging) + " && XPHAGE_HOME=" + sh_quote(home) + " " + sh_quote(bin) + " build "
+    atom out = path_join(staging, "a.out" + exe_suffix())
+    if io_is_file(out) {
+        probe io_delete(out) {
+            diverge Result.Ok(b) -> { }
+            diverge Result.Err(e) -> { }
+        }
+    }
+    // No `cd ... && XPHAGE_HOME=...` shell syntax (cmd.exe has
+    // neither): change directory and environment in-process,
+    // run the compiler, then restore the working directory.
+    // XPHAGE_HOME is left set to the discovered home, which
+    // keeps later compiler invocations in this process
+    // consistent. `-o a.out` pins the output name (the
+    // compiler otherwise derives it from the entry stem; on
+    // Windows it appends .exe itself).
+    shadow cwd = ""
+    probe os_cwd() {
+        diverge Result.Ok(c) -> { cwd = c }
+        diverge Result.Err(e) -> { die(f"cannot determine working directory: {e.message}") }
+    }
+    os_env_set("XPHAGE_HOME", home)
+    shadow chdir_ok = true
+    probe os_chdir(staging) {
+        diverge Result.Ok(b) -> { }
+        diverge Result.Err(e) -> { chdir_ok = false }
+    }
+    if !chdir_ok { die(f"cannot enter staging directory {staging}") }
+    shadow cmd = sh_quote(bin) + " build -o a.out "
     if backend != "" { cmd = cmd + "--backend=" + backend + " " }
     shadow si = 0
     while si < std.len() {
@@ -1038,8 +1107,11 @@ pulse compile_files(files: ref Vec<str>, entry: str, staging: str, backend: str)
     }
     cmd = cmd + sh_quote(entry)
     atom rc2 = sh_run(cmd)
+    probe os_chdir(cwd) {
+        diverge Result.Ok(b) -> { }
+        diverge Result.Err(e) -> { warn(f"could not restore working directory {cwd}") }
+    }
     if rc2 != 0 { die("compilation failed (compiler output above)") }
-    atom out = path_join(staging, "a.out")
     if !io_is_file(out) { die("compiler reported success but produced no binary") }
     return out
 }
@@ -1195,10 +1267,9 @@ pulse build_project(root: str, man: ref PkgManifest, index_flag: str, backend: s
     atom deps = ensure_resolved(root, man, index_flag)
     atom staging = path_join(root, "target")
     atom produced = compile_project(root, man, deps, staging, backend)
-    atom dest = path_join(staging, man.name)
+    atom dest = path_join(staging, man.name + exe_suffix())
     if produced != dest {
-        atom rc = sh_run("mv " + sh_quote(produced) + " " + sh_quote(dest))
-        if rc != 0 { die(f"cannot move built binary to {dest}") }
+        if mv_path(produced, dest) != 0 { die(f"cannot move built binary to {dest}") }
     }
     return dest
 }
@@ -1254,7 +1325,8 @@ pulse cmd_check(index_flag: str, backend: str) -> void {
         write_file(probefile, "~link \"" + man.name + "\"\n\npulse main() {\n}\n")
         compile_files(files, probefile, staging, backend)
     }
-    sh_run("rm -rf " + sh_quote(staging))
+    remove_link(path_join(staging, "xprt"))
+    rm_rf(staging)
     beam f"check OK: {man.name} compiles"
 }
 
@@ -1262,7 +1334,7 @@ pulse cmd_check(index_flag: str, backend: str) -> void {
 
 pulse looks_like_url(s: str) -> bool {
     return str_contains(s, "://") || str_starts_with(s, "git@")
-        || str_ends_with(s, ".git") || str_starts_with(s, "/")
+        || str_ends_with(s, ".git") || is_abs_path(s)
         || str_starts_with(s, ".")
 }
 
@@ -1281,8 +1353,10 @@ pulse cmd_add(spec: str, tag: str, index_flag: str) -> void {
     } elif looks_like_url(spec) || io_exists(spec) {
         req.git = spec
         shadow b = spec
-        while str_ends_with(b, "/") { b = str_slice_to(b, str_len(b) - 1) }
-        name = path_basename(b)
+        while str_ends_with(b, "/") || str_ends_with(b, "\\") {
+            b = str_slice_to(b, str_len(b) - 1)
+        }
+        name = base_name(b)
         if str_ends_with(name, ".git") { name = str_slice_to(name, str_len(name) - 4) }
     } else {
         if at > 0 {
@@ -1481,7 +1555,8 @@ pulse cmd_publish(index_flag: str, backend: str) -> void {
         write_file(probefile, "~link \"" + man.name + "\"\n\npulse main() {\n}\n")
         compile_files(files, probefile, staging, backend)
     }
-    sh_run("rm -rf " + sh_quote(staging))
+    remove_link(path_join(staging, "xprt"))
+    rm_rf(staging)
     if git_dirty(root) {
         die("refusing to publish: working tree has uncommitted changes (commit everything, including xpm.lock if it changed, and re-run)")
     }

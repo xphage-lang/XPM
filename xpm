@@ -7,8 +7,12 @@
 #
 # Compiler discovery (first match wins):
 #   1. $XPM_XPHAGE                 explicit compiler binary
-#   2. $XPHAGE_HOME/build/llvm/xphage, then build/std/xphage
+#   2. $XPHAGE_HOME/bin/xphage     (extracted release archive),
+#      then build/llvm/xphage, then build/std/xphage (source tree)
 #   3. xphage on $PATH (with $XPHAGE_HOME set, for library/)
+#
+# POSIX launcher for building XPM from source; on Windows use
+# the released xpm.exe archive instead.
 #
 # The compiled binary is cached in ./bin/xpm inside this repo.
 
@@ -22,6 +26,9 @@ find_compiler() {
         echo "$XPM_XPHAGE"; return 0
     fi
     if [ -n "$XPHAGE_HOME" ]; then
+        if [ -f "$XPHAGE_HOME/bin/xphage" ]; then
+            echo "$XPHAGE_HOME/bin/xphage"; return 0
+        fi
         if [ -f "$XPHAGE_HOME/build/llvm/xphage" ]; then
             echo "$XPHAGE_HOME/build/llvm/xphage"; return 0
         fi
@@ -52,6 +59,9 @@ if needs_build; then
     # XPHAGE_HOME: the tree containing library/ and xprt/.
     if [ -z "$XPHAGE_HOME" ]; then
         case "$XPHAGE" in
+            */bin/xphage)
+                XPHAGE_HOME=$(dirname "$(dirname "$XPHAGE")")
+                ;;
             */build/*/xphage)
                 XPHAGE_HOME=$(dirname "$(dirname "$(dirname "$XPHAGE")")")
                 ;;
@@ -74,7 +84,7 @@ if needs_build; then
     # < os, collections) -- the same bridge `xpm build` applies
     # to user projects at runtime.
     L="$XPHAGE_HOME/library"
-    ( cd "$STAGE" && XPHAGE_HOME="$XPHAGE_HOME" "$XPHAGE" build \
+    ( cd "$STAGE" && XPHAGE_HOME="$XPHAGE_HOME" "$XPHAGE" build -o a.out \
         "$L/core/core.xh" "$L/string/string.xh" "$L/io/io.xh" \
         "$L/os/os.xh" "$L/collections/collections.xh" \
         "$ROOT/src/util.xh" "$ROOT/src/toml.xh" "$ROOT/src/main.xp" )

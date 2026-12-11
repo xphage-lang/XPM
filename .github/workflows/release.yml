@@ -15,23 +15,24 @@
 # (retry/repair path for a release whose tag already exists).
 #
 # Each matrix job builds the xpm binary NATIVELY on its
-# platform's free GitHub-hosted runner with a seed compiler
-# checked out from xphage-lang/XPhage (transpiler backend;
-# same rationale as ci.yml), smoke-tests it, and packages
-# xpm-<version>-<triple>.tar.gz (binary + README + CHANGELOG
-# + LICENSE + BUILD-INFO). The release job collects every
-# archive, writes SHA256SUMS, and creates the GitHub Release
-# titled "XPM <tag>".
+# platform's free GitHub-hosted runner with the LATEST
+# official XPhage release archive for that platform
+# (downloaded from xphage-lang/XPhage and verified against
+# its SHA256SUMS by scripts/fetch-xphage.sh -- fail-loud, no
+# from-source seed build), smoke-tests it, and packages
+# xpm-<version>-<triple>.tar.gz (Windows: .zip with xpm.exe
+# plus its bundled MinGW runtime DLLs). The release job
+# collects every archive, writes SHA256SUMS, and creates the
+# GitHub Release titled "XPM <tag>".
 #
-# Platforms: Linux x86_64, macOS arm64, macOS x86_64 (native
-# Intel runner). Windows is deliberately NOT built yet: xpm
-# drives git/the compiler through POSIX shell assumptions and
-# has never been run on Windows -- shipping an unverified
-# binary would be dishonest. Add it once it is smoke-tested
-# there. Runners are pinned safe free labels only (no
-# -latest, no paid -large/-xlarge). Scripts are invoked via
-# bash/sh so lost executable bits (zip uploads) cannot break
-# the release.
+# Platforms (the same six as the XPhage compiler releases):
+# Linux x86_64 + ARM64, macOS arm64 + x86_64, Windows x86_64
+# + ARM64. Windows needs MSYS2 only for the g++ the
+# compiler's link step invokes and for unzip; the compiler
+# itself is the official release binary. Runners are pinned
+# safe free labels only (no -latest, no paid -large/-xlarge).
+# Scripts are invoked via bash/sh so lost executable bits
+# (zip uploads) cannot break the release.
 name: Release
 
 on:
@@ -47,12 +48,6 @@ permissions:
   contents: write
 
 jobs:
-  # Fails the whole run early (before three platform builds)
-  # if CHANGELOG.md's [Unreleased] section is empty or the
-  # tag does not match VERSION / src/main.xp. The extracted
-  # notes are passed to the release job as an artifact, so
-  # the published body is exactly what preflight validated,
-  # from the tagged tree.
   preflight:
     name: Preflight (changelog + version)
     runs-on: ubuntu-24.04
@@ -109,26 +104,35 @@ jobs:
         include:
           - os: ubuntu-24.04
             triple: x86_64-unknown-linux-gnu
+          - os: ubuntu-24.04-arm
+            triple: aarch64-unknown-linux-gnu
           - os: macos-15
             triple: aarch64-apple-darwin
           - os: macos-15-intel
             triple: x86_64-apple-darwin
+          - os: windows-2022
+            triple: x86_64-pc-windows-gnu
+            msystem: UCRT64
+            msys_prefix: /ucrt64
+          - os: windows-11-arm
+            triple: aarch64-pc-windows-gnullvm
+            msystem: CLANGARM64
+            msys_prefix: /clangarm64
     steps:
       - uses: actions/checkout@v7
         with:
           ref: ${{ inputs.tag || github.ref }}
-      - name: Check out the XPhage compiler
-        uses: actions/checkout@v7
-        with:
-          repository: xphage-lang/XPhage
-          path: xphage
-      - name: Build the seed compiler (transpiler backend)
-        run: |
-          make -C xphage
-          make -C xphage xprt
-      - name: Build xpm and package the archive
+
+      # ---- Unix (Linux + macOS) ----
+      - name: Fetch the latest XPhage release (unix)
+        if: runner.os != 'Windows'
         env:
-          XPHAGE_HOME: ${{ github.workspace }}/xphage
+          GH_TOKEN: ${{ github.token }}
+        run: sh scripts/fetch-xphage.sh "${{ matrix.triple }}" "$PWD/xphage-home"
+      - name: Build xpm and package the archive (unix)
+        if: runner.os != 'Windows'
+        env:
+          XPHAGE_HOME: ${{ github.workspace }}/xphage-home
         run: |
           version="${{ needs.preflight.outputs.version }}"
           chmod +x ./xpm
@@ -141,16 +145,136 @@ jobs:
           [ -f LICENSE ] && cp LICENSE "$stage/" || true
           cat > "$stage/BUILD-INFO" <<EOF
           xpm $version (${{ matrix.triple }})
-          Built with the XPhage transpiler backend from xphage-lang/XPhage.
+          Built with XPhage $(cat xphage-home/VERSION), the latest official
+          xphage-lang/XPhage release at build time (checksum-verified).
           xpm is written in XPhage itself; it invokes an external
           xphage compiler at runtime (see README).
           EOF
           tar -czf "$stage.tar.gz" "$stage"
           ls -lh "$stage.tar.gz"
+
+      # ---- Windows ----
+      # MSYS2 provides only the g++ the compiler's link step
+      # invokes for generated programs (UCRT64 gcc on x86_64;
+      # CLANGARM64 clang + gcc-compat wrappers on ARM64, where
+      # no GCC port exists) plus unzip. The compiler itself is
+      # the official release binary fetched below.
+      - name: Set up MSYS2 (UCRT64 g++, Windows x86_64)
+        if: matrix.msystem == 'UCRT64'
+        uses: msys2/setup-msys2@v2
+        with:
+          msystem: UCRT64
+          update: false
+          cache: true
+          install: >-
+            mingw-w64-ucrt-x86_64-gcc
+            unzip
+      - name: Set up MSYS2 (CLANGARM64 g++, Windows ARM64)
+        if: matrix.msystem == 'CLANGARM64'
+        uses: msys2/setup-msys2@v2
+        with:
+          msystem: CLANGARM64
+          update: false
+          cache: true
+          install: >-
+            mingw-w64-clang-aarch64-clang
+            mingw-w64-clang-aarch64-gcc-compat
+            unzip
+      - name: Fetch latest XPhage release, build xpm.exe, stage archive (Windows)
+        if: runner.os == 'Windows'
+        shell: msys2 {0}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -eu
+          sh scripts/fetch-xphage.sh "${{ matrix.triple }}" "$PWD/xphage-home"
+          HOME_U="$PWD/xphage-home"
+          # Native exes get Windows-spelling paths via env/argv;
+          # the shell keeps unix spelling for its own commands.
+          export XPHAGE_HOME="$(cygpath -w "$HOME_U")"
+          mkdir -p .build bin
+          cd .build
+          # Same explicit stdlib bridging as the POSIX launcher
+          # (the compiler's multi-file path does not resolve
+          # stdlib ~links), dependencies first.
+          L="$(cygpath -w "$HOME_U/library")"
+          R="$(cygpath -w "$OLDPWD")"
+          "$HOME_U/bin/xphage.exe" build -o a.out \
+            "$L/core/core.xh" "$L/string/string.xh" "$L/io/io.xh" \
+            "$L/os/os.xh" "$L/collections/collections.xh" \
+            "$R/src/util.xh" "$R/src/toml.xh" "$R/src/main.xp"
+          mv a.out.exe ../bin/xpm.exe
+          cd ..
+          # xpm.exe links the MinGW runtime dynamically; bundle
+          # the DLLs it needs next to it, exactly as the XPhage
+          # release archives do, so it runs with no MSYS2 on PATH.
+          ldd bin/xpm.exe \
+            | awk -v p="${{ matrix.msys_prefix }}/bin/" 'index($3, p) == 1 {print $3}' \
+            | sort -u | while read -r dll; do cp -v "$dll" bin/; done
+          version="${{ needs.preflight.outputs.version }}"
+          stage="xpm-$version-${{ matrix.triple }}"
+          mkdir -p "$stage"
+          cp bin/xpm.exe "$stage/"
+          for dll in bin/*.dll; do [ -e "$dll" ] && cp "$dll" "$stage/"; done
+          cp README.md CHANGELOG.md "$stage/"
+          [ -f LICENSE ] && cp LICENSE "$stage/" || true
+          cat > "$stage/BUILD-INFO" <<EOF
+          xpm $version (${{ matrix.triple }})
+          Built with XPhage $(cat xphage-home/VERSION), the latest official
+          xphage-lang/XPhage release at build time (checksum-verified).
+          xpm is written in XPhage itself; it invokes an external
+          xphage compiler at runtime (see README). The .dll files next
+          to xpm.exe are its MinGW runtime; keep them together.
+          Building programs also needs git and MSYS2 g++ on PATH.
+          EOF
+          ls -lh "$stage"
+          {
+            echo "XPHAGE_HOME=$(cygpath -w "$HOME_U")"
+            echo "MSYS_BIN=$(cygpath -w "${{ matrix.msys_prefix }}/bin")"
+            echo "XPM_STAGE=$stage"
+          } >> "$(cygpath -u "$GITHUB_ENV")"
+      - name: xpm.exe runs without MSYS2 on PATH (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $env:PATH = "$env:SystemRoot\System32;$env:SystemRoot"
+          .\bin\xpm.exe version
+          if ($LASTEXITCODE -ne 0) { throw "xpm.exe failed without MSYS2 on PATH (missing bundled DLL?)" }
+          .\bin\xpm.exe help > $null
+          if ($LASTEXITCODE -ne 0) { throw "xpm.exe help failed" }
+      - name: Smoke test (new + run hello through cmd.exe, Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          # User-like environment: Git for Windows and the MSYS2
+          # g++ on PATH, XPHAGE_HOME at the extracted release.
+          $env:PATH = "$env:MSYS_BIN;$env:PATH"
+          $xpm = Join-Path $env:GITHUB_WORKSPACE "bin\xpm.exe"
+          $smoke = Join-Path $env:RUNNER_TEMP "xpm-smoke"
+          New-Item -ItemType Directory -Force $smoke | Out-Null
+          Set-Location $smoke
+          & $xpm new hello
+          if ($LASTEXITCODE -ne 0) { throw "xpm new failed" }
+          Set-Location hello
+          $out = & $xpm run -- world 2>&1 | Out-String
+          Write-Host $out
+          if ($LASTEXITCODE -ne 0) { throw "xpm run failed" }
+          if ($out -notmatch "Hello from hello!") { throw "hello output missing" }
+          if ($out -notmatch "arg 1: world") { throw "argv passthrough missing" }
+          if (-not (Test-Path "target\hello.exe")) { throw "target\hello.exe not produced" }
+      - name: Package the archive (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          Compress-Archive -Path $env:XPM_STAGE -DestinationPath "$env:XPM_STAGE.zip"
+          Get-ChildItem "$env:XPM_STAGE.zip"
+
       - uses: actions/upload-artifact@v4
         with:
           name: xpm-${{ needs.preflight.outputs.version }}-${{ matrix.triple }}
-          path: "*.tar.gz"
+          path: |
+            *.tar.gz
+            *.zip
           if-no-files-found: error
 
   release:
@@ -173,7 +297,7 @@ jobs:
         run: |
           cd assets
           ls -lh
-          sha256sum xpm-*.tar.gz > SHA256SUMS
+          sha256sum xpm-*.tar.gz xpm-*.zip > SHA256SUMS
           cat SHA256SUMS
           V="${{ needs.preflight.outputs.version }}"
           {
@@ -184,19 +308,18 @@ jobs:
             echo ""
             echo "### Install"
             echo ""
-            echo "Download the archive for your platform below, extract it, and put \`xpm\` on your \`PATH\`."
-            echo "XPM invokes an external \`xphage\` compiler at runtime (discovered via \`--compiler\`, \`\$XPM_XPHAGE\`, \`\$XPHAGE_HOME\`, or \`PATH\`) — install XPhage v$V first."
+            echo "Download the archive for your platform below, extract it, and put \`xpm\` (Windows: \`xpm.exe\`, keeping the bundled \`.dll\` files next to it) on your \`PATH\`."
+            echo "XPM invokes an external \`xphage\` compiler at runtime (discovered via \`--compiler\`, \`\$XPM_XPHAGE\`, \`\$XPHAGE_HOME\`, or \`PATH\`) — install the latest [XPhage release](https://github.com/xphage-lang/XPhage/releases/latest) first and point \`XPHAGE_HOME\` at the extracted archive."
+            echo "Building programs also needs \`git\` and a system C++ compiler for the final link (g++/clang++ on Linux/macOS, MSYS2 g++ on Windows)."
             echo ""
             echo "### Assets"
             echo ""
             echo "| Asset | Platform |"
             echo "|---|---|"
-            for f in xpm-*.tar.gz; do
+            for f in xpm-*.tar.gz xpm-*.zip; do
               [ -e "$f" ] || continue
               echo "| \`$f\` | see BUILD-INFO inside |"
             done
-            echo ""
-            echo "Windows is not built yet: xpm has not been verified there — see Known gaps below."
             echo ""
             echo "---"
             echo ""
@@ -215,7 +338,7 @@ jobs:
             # tag): refresh assets and notes in place instead of
             # failing on "release already exists".
             gh release upload "$TAG" --repo "$GITHUB_REPOSITORY" \
-              --clobber assets/xpm-*.tar.gz assets/SHA256SUMS
+              --clobber assets/xpm-*.tar.gz assets/xpm-*.zip assets/SHA256SUMS
             gh release edit "$TAG" --repo "$GITHUB_REPOSITORY" \
               --title "XPM $TAG" --notes-file RELEASE_NOTES.md
           else
@@ -223,7 +346,7 @@ jobs:
               --repo "$GITHUB_REPOSITORY" \
               --title "XPM $TAG" \
               --notes-file RELEASE_NOTES.md \
-              assets/xpm-*.tar.gz assets/SHA256SUMS
+              assets/xpm-*.tar.gz assets/xpm-*.zip assets/SHA256SUMS
           fi
 
   # Moves CHANGELOG.md's [Unreleased] content under this

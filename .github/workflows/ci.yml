@@ -1,18 +1,27 @@
 # CI for XPM -- the XPhage package manager.
 #
-# XPM is written in XPhage itself, so CI first builds a seed
-# compiler: a fresh checkout of xphage-lang/XPhage, transpiler
-# backend only (`make` + `make xprt`, no LLVM needed). This is
-# deliberately NOT a download of a pinned XPhage release
-# archive: checkout+build works before the first compiler
-# release exists, always tests against the compiler's current
-# main, and needs no asset-naming contract. (Same approach the
-# Spore registry workflows already use.)
+# XPM is written in XPhage itself, so CI needs a compiler.
+# It downloads the LATEST official XPhage release archive for
+# the runner's platform from xphage-lang/XPhage (verified
+# against that release's SHA256SUMS by
+# scripts/fetch-xphage.sh, fail-loud, no fallback) -- the
+# compiler users actually have, not a from-source seed build
+# of a possibly-unreleased main.
 #
-# Runners are pinned safe free labels only (ubuntu-24.04,
-# macos-15) -- no -latest moving targets, no paid labels.
-# Scripts are invoked via bash/sh so lost executable bits
-# (zip uploads) cannot break CI.
+# Platforms: Linux x86_64 + ARM64 (full e2e), macOS arm64
+# (smoke), Windows x86_64 + ARM64 (smoke: build xpm.exe,
+# prove it runs without MSYS2 on PATH, then `xpm new` +
+# `xpm run` a hello project through cmd.exe). Windows still
+# needs MSYS2 installed, but only for the g++ that the
+# compiler's link step invokes when building programs (the
+# same requirement as running xphage itself on Windows) and
+# unzip for the release archive -- the compiler itself is the
+# official release binary.
+#
+# Runners are pinned safe free labels only (no -latest moving
+# targets, no paid -large/-xlarge). Scripts are invoked via
+# bash/sh so lost executable bits (zip uploads) cannot break
+# CI.
 name: CI
 
 on:
@@ -31,28 +40,47 @@ permissions:
 
 jobs:
   linux:
-    name: Linux (build + e2e)
+    name: Linux x86_64 (build + e2e)
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v5
-      - name: Check out the XPhage compiler
-        uses: actions/checkout@v5
-        with:
-          repository: xphage-lang/XPhage
-          path: xphage
       - name: Check out the Spore registry (validator for e2e)
         uses: actions/checkout@v5
         with:
           repository: xphage-lang/Spore
           path: spore-repo
-      - name: Build the seed compiler (transpiler backend)
-        run: |
-          make -C xphage
-          make -C xphage xprt
+      - name: Fetch the latest XPhage release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: sh scripts/fetch-xphage.sh x86_64-unknown-linux-gnu "$PWD/xphage-home"
       - name: Build xpm and run the e2e suite (offline)
         env:
-          XPHAGE_HOME: ${{ github.workspace }}/xphage
+          XPHAGE_HOME: ${{ github.workspace }}/xphage-home
+          SPORE: ${{ github.workspace }}/spore-repo/spore
+        run: |
+          chmod +x ./xpm tests/run_e2e.sh "$SPORE"
+          sh ./xpm version
+          bash tests/run_e2e.sh
+
+  linux-arm64:
+    name: Linux ARM64 (build + e2e)
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v5
+      - name: Check out the Spore registry (validator for e2e)
+        uses: actions/checkout@v5
+        with:
+          repository: xphage-lang/Spore
+          path: spore-repo
+      - name: Fetch the latest XPhage release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: sh scripts/fetch-xphage.sh aarch64-unknown-linux-gnu "$PWD/xphage-home"
+      - name: Build xpm and run the e2e suite (offline)
+        env:
+          XPHAGE_HOME: ${{ github.workspace }}/xphage-home
           SPORE: ${{ github.workspace }}/spore-repo/spore
         run: |
           chmod +x ./xpm tests/run_e2e.sh "$SPORE"
@@ -65,21 +93,136 @@ jobs:
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@v5
-      - name: Check out the XPhage compiler
-        uses: actions/checkout@v5
-        with:
-          repository: xphage-lang/XPhage
-          path: xphage
-      - name: Build the seed compiler (transpiler backend)
-        run: |
-          make -C xphage
-          make -C xphage xprt
-      - name: Build xpm and smoke-test it
-        # Smoke only: the full e2e suite is Linux-verified;
-        # generated programs link the system clang++ here.
+      - name: Fetch the latest XPhage release
         env:
-          XPHAGE_HOME: ${{ github.workspace }}/xphage
+          GH_TOKEN: ${{ github.token }}
+        run: sh scripts/fetch-xphage.sh aarch64-apple-darwin "$PWD/xphage-home"
+      - name: Build xpm and smoke-test it
+        # Smoke only: the full e2e suite is Linux-verified.
+        # new+run still exercises the whole compile path
+        # (stdlib bridging, xprt staging, argv passthrough)
+        # with the system clang++ as the link step.
+        env:
+          XPHAGE_HOME: ${{ github.workspace }}/xphage-home
         run: |
           chmod +x ./xpm
           sh ./xpm version
-          sh ./xpm help
+          sh ./xpm help > /dev/null
+          smoke=$(mktemp -d)
+          cd "$smoke"
+          "$GITHUB_WORKSPACE/xpm" new hello
+          cd hello
+          out=$("$GITHUB_WORKSPACE/xpm" run -- world)
+          echo "$out"
+          echo "$out" | grep -q "Hello from hello!"
+          echo "$out" | grep -q "arg 1: world"
+          test -x target/hello
+
+  windows:
+    name: Windows ${{ matrix.label }} (smoke)
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 30
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-2022
+            label: x86_64
+            triple: x86_64-pc-windows-gnu
+            msystem: UCRT64
+            msys_prefix: /ucrt64
+          - os: windows-11-arm
+            label: ARM64
+            triple: aarch64-pc-windows-gnullvm
+            msystem: CLANGARM64
+            msys_prefix: /clangarm64
+    steps:
+      - uses: actions/checkout@v5
+      # MSYS2 provides only the g++ the compiler's link step
+      # invokes for generated programs (UCRT64 gcc on x86_64;
+      # CLANGARM64 clang + gcc-compat wrappers on ARM64, where
+      # no GCC port exists) plus unzip. The compiler itself is
+      # the official release binary fetched below.
+      - name: Set up MSYS2 (UCRT64 g++, Windows x86_64)
+        if: matrix.msystem == 'UCRT64'
+        uses: msys2/setup-msys2@v2
+        with:
+          msystem: UCRT64
+          update: false
+          cache: true
+          install: >-
+            mingw-w64-ucrt-x86_64-gcc
+            unzip
+      - name: Set up MSYS2 (CLANGARM64 g++, Windows ARM64)
+        if: matrix.msystem == 'CLANGARM64'
+        uses: msys2/setup-msys2@v2
+        with:
+          msystem: CLANGARM64
+          update: false
+          cache: true
+          install: >-
+            mingw-w64-clang-aarch64-clang
+            mingw-w64-clang-aarch64-gcc-compat
+            unzip
+      - name: Fetch latest XPhage release, build xpm.exe, bundle DLLs
+        shell: msys2 {0}
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -eu
+          sh scripts/fetch-xphage.sh "${{ matrix.triple }}" "$PWD/xphage-home"
+          HOME_U="$PWD/xphage-home"
+          # Native exes get Windows-spelling paths via env/argv;
+          # the shell keeps unix spelling for its own commands.
+          export XPHAGE_HOME="$(cygpath -w "$HOME_U")"
+          mkdir -p .build bin
+          cd .build
+          # Same explicit stdlib bridging as the POSIX launcher
+          # (the compiler's multi-file path does not resolve
+          # stdlib ~links), dependencies first.
+          L="$(cygpath -w "$HOME_U/library")"
+          R="$(cygpath -w "$OLDPWD")"
+          "$HOME_U/bin/xphage.exe" build -o a.out \
+            "$L/core/core.xh" "$L/string/string.xh" "$L/io/io.xh" \
+            "$L/os/os.xh" "$L/collections/collections.xh" \
+            "$R/src/util.xh" "$R/src/toml.xh" "$R/src/main.xp"
+          mv a.out.exe ../bin/xpm.exe
+          cd ..
+          # xpm.exe links the MinGW runtime dynamically; bundle
+          # the DLLs it needs next to it, exactly as the XPhage
+          # release archives do, so it runs with no MSYS2 on PATH.
+          ldd bin/xpm.exe \
+            | awk -v p="${{ matrix.msys_prefix }}/bin/" 'index($3, p) == 1 {print $3}' \
+            | sort -u | while read -r dll; do cp -v "$dll" bin/; done
+          ls bin/
+          {
+            echo "XPHAGE_HOME=$(cygpath -w "$HOME_U")"
+            echo "MSYS_BIN=$(cygpath -w "${{ matrix.msys_prefix }}/bin")"
+          } >> "$(cygpath -u "$GITHUB_ENV")"
+      - name: xpm.exe runs without MSYS2 on PATH
+        shell: pwsh
+        run: |
+          $env:PATH = "$env:SystemRoot\System32;$env:SystemRoot"
+          .\bin\xpm.exe version
+          if ($LASTEXITCODE -ne 0) { throw "xpm.exe failed without MSYS2 on PATH (missing bundled DLL?)" }
+          .\bin\xpm.exe help > $null
+          if ($LASTEXITCODE -ne 0) { throw "xpm.exe help failed" }
+      - name: Smoke test (new + run hello through cmd.exe)
+        shell: pwsh
+        run: |
+          # User-like environment: Git for Windows and the MSYS2
+          # g++ on PATH, XPHAGE_HOME at the extracted release.
+          $env:PATH = "$env:MSYS_BIN;$env:PATH"
+          $xpm = Join-Path $env:GITHUB_WORKSPACE "bin\xpm.exe"
+          $smoke = Join-Path $env:RUNNER_TEMP "xpm-smoke"
+          New-Item -ItemType Directory -Force $smoke | Out-Null
+          Set-Location $smoke
+          & $xpm new hello
+          if ($LASTEXITCODE -ne 0) { throw "xpm new failed" }
+          Set-Location hello
+          $out = & $xpm run -- world 2>&1 | Out-String
+          Write-Host $out
+          if ($LASTEXITCODE -ne 0) { throw "xpm run failed" }
+          if ($out -notmatch "Hello from hello!") { throw "hello output missing" }
+          if ($out -notmatch "arg 1: world") { throw "argv passthrough missing" }
+          if (-not (Test-Path "target\hello.exe")) { throw "target\hello.exe not produced" }

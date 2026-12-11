@@ -37,13 +37,28 @@ depends on the website: it reads the index as a git repository.)
 
 ## Install / build
 
-XPM ships as XPhage source plus a launcher. You need an `xphage` compiler
-(v0.1.0) built from the `xphage-lang/XPhage` tree.
+Download the archive for your platform from the
+[latest XPM release](https://github.com/xphage-lang/XPM/releases/latest)
+(Linux x86_64/ARM64, macOS arm64/x86_64, Windows x86_64/ARM64),
+extract it, and put `xpm` on your `PATH` (Windows: `xpm.exe`, keeping
+the bundled `.dll` files next to it). You also need the
+[latest XPhage release](https://github.com/xphage-lang/XPhage/releases/latest)
+for your platform, `git`, and a system C++ compiler for the final link
+step (g++/clang++ on Linux/macOS, MSYS2 g++ on Windows — the same
+requirement as running `xphage` itself there).
+
+```sh
+export XPHAGE_HOME=/path/to/xphage-<version>-<triple>   # extracted compiler release
+xpm version
+```
+
+Building XPM from source instead (POSIX): it ships as XPhage source
+plus a launcher.
 
 ```sh
 git clone https://github.com/xphage-lang/XPM
 cd XPM
-export XPHAGE_HOME=/path/to/XPhage     # the compiler tree
+export XPHAGE_HOME=/path/to/xphage-<version>-<triple>   # or a compiler source tree
 ./xpm version                          # builds bin/xpm on first run
 ```
 
@@ -52,14 +67,18 @@ whenever the sources change), then execs it. Compiler discovery, first
 match wins:
 
 1. `--compiler=<path>` flag or `$XPM_XPHAGE`
-2. `$XPHAGE_HOME/build/llvm/xphage`, then `$XPHAGE_HOME/build/std/xphage`
+2. `$XPHAGE_HOME/bin/xphage` (extracted release archive), then
+   `$XPHAGE_HOME/build/llvm/xphage`, then `$XPHAGE_HOME/build/std/xphage`
+   (compiler source tree)
 3. `xphage` on `$PATH` (with `$XPHAGE_HOME` set, for `library/`)
 
 XPM treats the compiler as an **external tool**: it is never linked in,
-only invoked. XPM v0.1.0 expects a compiler *source tree* layout
-(`$XPHAGE_HOME` containing `library/` and `xprt/`), because the compiler's
+only invoked. `$XPHAGE_HOME` must contain `library/` and `xprt/` (both
+the release-archive and source-tree layouts do), because the compiler's
 own link step looks for `xprt/` relative to the working directory — XPM
-stages a symlink to it inside each project's `target/`.
+stages a link to it inside each project's `target/` (a symlink on
+POSIX, a junction on Windows). CI and XPM's own releases are built
+with the latest official XPhage release, checksum-verified.
 
 ## Usage
 
@@ -324,8 +343,11 @@ the cached clone of the default index) and leaves commit/push/PR to you.
   manifest does not set them) instead of resetting the entry.
 - Version requirements are minimums with an optional `=` exact pin;
   richer range syntax (`>=`, `<`, `~`) is not parsed.
-- Tested on Linux with the transpiler backend as default; `--backend`
-  passes through to the compiler.
+- Tested on Linux (x86_64 + ARM64, full e2e in CI) with the transpiler
+  backend as default; macOS and Windows (x86_64 + ARM64) are
+  smoke-tested in CI (`new` + `build` + `run`), not yet by the full
+  e2e suite. `--backend` passes through to the compiler. On Windows,
+  building programs needs `git` and MSYS2 `g++` on `PATH`.
 
 ## Tests
 
