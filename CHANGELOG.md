@@ -23,8 +23,6 @@ of the release notes, not an afterthought.
 
 ## [Unreleased]
 
-## [0.1.0] - 2026-12-11
-
 The first release of XPM, the package manager for the
 [XPhage](https://github.com/xphage-lang/XPhage) programming
 language, matching the first stable compiler release. XPM is
@@ -33,6 +31,17 @@ external tool, discovered via `--compiler`, `$XPM_XPHAGE`,
 `$XPHAGE_HOME`, or `PATH`.
 
 ### Added
+
+- Any-git-platform URLs: scp-style `user@host:path` remotes
+  (GitLab, Codeberg/Gitea, self-hosted) are recognised for
+  direct git dependencies and index locations, not only
+  `git@` GitHub-style remotes.
+
+- XPM is a **component of xforge**, the unified installer (the
+  rustup model): `xforge install` installs the compiler and
+  XPM together (latest release archive, SHA-256 verified),
+  `xforge update` refreshes both, and
+  `xforge component add xpm` installs XPM individually.
 
 - **Windows and Linux ARM64 support.** Release archives now
   cover the same six platforms as the XPhage compiler: Linux
