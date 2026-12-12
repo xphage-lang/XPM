@@ -212,7 +212,7 @@ jobs:
           R="$(cygpath -w "$OLDPWD")"
           "$HOME_U/bin/xphage.exe" build -o a.out \
             "$L/core/core.xh" "$L/string/string.xh" "$L/io/io.xh" \
-            "$L/os/os.xh" "$L/collections/collections.xh" \
+            "$L/os/os.xh" "$L/collections/collections.xh" "$L/crypt/crypt.xh" \
             "$R/src/util.xh" "$R/src/toml.xh" "$R/src/main.xp"
           ls -la
           if [ ! -f a.out.exe ]; then
