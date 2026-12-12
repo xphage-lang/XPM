@@ -23,6 +23,8 @@ of the release notes, not an afterthought.
 
 ## [Unreleased]
 
+## [0.1.4] - 2026-12-12
+
 ### Added
 
 - Anonymous install counting for Spore download counts, with
