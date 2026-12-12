@@ -32,6 +32,11 @@ export HOME="$TMP/home"
 # those too or config/keygen would escape the sandbox.
 export XDG_CONFIG_HOME="$TMP/home/.config"
 export XDG_CACHE_HOME="$TMP/home/.cache"
+# Never count test installs: the stats section below opts back
+# in explicitly, against a local mock endpoint only.
+export XPM_NO_STATS=1
+export NO_PROXY="127.0.0.1,localhost"
+export no_proxy="127.0.0.1,localhost"
 echo "xpm e2e scratch: $TMP"
 FAILN=0
 PASSN=0
@@ -78,7 +83,7 @@ check_file() {
 gitc() { git -c user.email=e2e@xpm.test -c user.name="xpm e2e" "$@"; }
 
 # ---------- 1. version ----------
-expect_out "xpm version" "xpm 0.1.3" "$XPM" version
+expect_out "xpm version" "xpm 0.1.4" "$XPM" version
 
 # ---------- 2. new (binary project) ----------
 cd "$TMP"
@@ -541,6 +546,162 @@ if [ -f "$SPORE" ]; then
 fi
 # Private keys live only in this scratch tree, deleted below.
 rm -f "$KEY" "$KEY.pub"
+
+# ---------- 13. anonymous download statistics ----------
+# Local mock endpoint only -- never the production counter.
+# The harness exports XPM_NO_STATS=1; each scenario below opts
+# back in explicitly (XPM_NO_STATS=0) with XPM_STATS_URL at
+# the mock, except the opt-out scenarios themselves.
+if command -v python3 >/dev/null 2>&1 && command -v curl >/dev/null 2>&1; then
+    STATS_LOG="$TMP/stats.log"
+    STATS_MODE="$TMP/stats.mode"
+    : > "$STATS_LOG"
+    echo ok > "$STATS_MODE"
+    cat > "$TMP/mock_stats.py" <<'PYEOF'
+import sys
+from http.server import BaseHTTPRequestHandler, HTTPServer
+log, portfile, modefile = sys.argv[1], sys.argv[2], sys.argv[3]
+class H(BaseHTTPRequestHandler):
+    def do_POST(self):
+        body = self.rfile.read(int(self.headers.get("Content-Length", 0))).decode()
+        with open(log, "a") as f:
+            f.write(self.path + " " + body + "\n")
+        with open(log) as f:
+            n = len(f.readlines())
+        mode = open(modefile).read().strip()
+        self.send_response(500 if mode == "failfirst" and n == 1 else 204)
+        self.end_headers()
+    def log_message(self, *a):
+        pass
+srv = HTTPServer(("127.0.0.1", 0), H)
+open(portfile, "w").write(str(srv.server_address[1]))
+srv.serve_forever()
+PYEOF
+    python3 "$TMP/mock_stats.py" "$STATS_LOG" "$TMP/stats.port" "$STATS_MODE" &
+    MOCK_PID=$!
+    STATS_PORT=""
+    i=0
+    while [ $i -lt 50 ]; do
+        if [ -s "$TMP/stats.port" ]; then STATS_PORT=$(cat "$TMP/stats.port"); break; fi
+        i=$((i + 1)); sleep 0.1
+    done
+    STATS_URL="http://127.0.0.1:$STATS_PORT"
+    ping_count() { wc -l < "$STATS_LOG" | tr -d ' '; }
+
+    # Fresh-cache registry add pings exactly once, with exactly
+    # the three documented fields.
+    cd "$TMP"; "$XPM" new statapp >/dev/null; cd "$TMP/statapp"
+    out=$(env XPM_NO_STATS=0 DO_NOT_TRACK=0 XPM_INDEX="$TMP/index" \
+        XPM_CACHE_DIR="$TMP/cache-stats" XPM_STATS_URL="$STATS_URL" \
+        "$XPM" add greeter 2>&1) && rc=0 || rc=$?
+    if [ $rc -eq 0 ] && [ "$(ping_count)" = "1" ] \
+        && grep -qE '^/v1/download \{"package":"greeter","version":"0\.1\.0","event_id":"[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-a[0-9a-f]{3}-[0-9a-f]{12}"\}$' "$STATS_LOG"; then
+        say_pass "stats: verified registry download pings once with {package,version,event_id} only"
+    else
+        say_fail "stats: verified registry download pings once (rc=$rc pings=$(ping_count) log=$(cat "$STATS_LOG"))"
+    fi
+
+    # Cache hit: same cache, new project, no second ping.
+    cd "$TMP"; "$XPM" new statapp2 >/dev/null; cd "$TMP/statapp2"
+    out=$(env XPM_NO_STATS=0 DO_NOT_TRACK=0 XPM_INDEX="$TMP/index" \
+        XPM_CACHE_DIR="$TMP/cache-stats" XPM_STATS_URL="$STATS_URL" \
+        "$XPM" add greeter 2>&1) && rc=0 || rc=$?
+    if [ $rc -eq 0 ] && [ "$(ping_count)" = "1" ]; then
+        say_pass "stats: cache hit does not ping"
+    else
+        say_fail "stats: cache hit does not ping (rc=$rc pings=$(ping_count))"
+    fi
+
+    # Locked package re-fetched into an empty cache (build
+    # path) is a real download and pings again.
+    cd "$TMP/statapp"
+    out=$(env XPM_NO_STATS=0 DO_NOT_TRACK=0 XPM_INDEX="$TMP/index" \
+        XPM_CACHE_DIR="$TMP/cache-stats-lock" XPM_STATS_URL="$STATS_URL" \
+        "$XPM" check 2>&1) && rc=0 || rc=$?
+    if [ $rc -eq 0 ] && [ "$(ping_count)" = "2" ]; then
+        say_pass "stats: locked package re-fetch pings"
+    else
+        say_fail "stats: locked package re-fetch pings (rc=$rc pings=$(ping_count) out=$(printf '%s' "$out" | tail -3))"
+    fi
+
+    # Git-direct dependency: not a registry install, no ping.
+    cd "$TMP"; "$XPM" new statapp3 >/dev/null; cd "$TMP/statapp3"
+    out=$(env XPM_NO_STATS=0 DO_NOT_TRACK=0 \
+        XPM_CACHE_DIR="$TMP/cache-stats-git" XPM_STATS_URL="$STATS_URL" \
+        "$XPM" add "file://$TMP/greeter" 2>&1) && rc=0 || rc=$?
+    if [ $rc -eq 0 ] && [ "$(ping_count)" = "2" ]; then
+        say_pass "stats: git-direct dependency does not ping"
+    else
+        say_fail "stats: git-direct dependency does not ping (rc=$rc pings=$(ping_count))"
+    fi
+
+    # Every opt-out: fresh cache each time, install succeeds,
+    # no ping. (a) XPM_NO_STATS=1 (b) DO_NOT_TRACK=1
+    # (c) stats = false in config (d) XPM_STATS_URL empty.
+    optout_ok=1
+    n=0
+    for variant in no_stats do_not_track config empty_url; do
+        n=$((n + 1))
+        cd "$TMP"; "$XPM" new "statopt$n" >/dev/null; cd "$TMP/statopt$n"
+        case $variant in
+            no_stats)
+                out=$(env XPM_NO_STATS=1 DO_NOT_TRACK=0 XPM_INDEX="$TMP/index" \
+                    XPM_CACHE_DIR="$TMP/cache-stats-opt$n" XPM_STATS_URL="$STATS_URL" \
+                    "$XPM" add greeter 2>&1) && rc=0 || rc=$? ;;
+            do_not_track)
+                out=$(env XPM_NO_STATS=0 DO_NOT_TRACK=1 XPM_INDEX="$TMP/index" \
+                    XPM_CACHE_DIR="$TMP/cache-stats-opt$n" XPM_STATS_URL="$STATS_URL" \
+                    "$XPM" add greeter 2>&1) && rc=0 || rc=$? ;;
+            config)
+                mkdir -p "$TMP/home/.config/xpm"
+                printf 'stats = false\n' > "$TMP/home/.config/xpm/config.toml"
+                out=$(env XPM_NO_STATS=0 DO_NOT_TRACK=0 XPM_INDEX="$TMP/index" \
+                    XPM_CACHE_DIR="$TMP/cache-stats-opt$n" XPM_STATS_URL="$STATS_URL" \
+                    "$XPM" add greeter 2>&1) && rc=0 || rc=$?
+                rm -f "$TMP/home/.config/xpm/config.toml" ;;
+            empty_url)
+                out=$(env XPM_NO_STATS=0 DO_NOT_TRACK=0 XPM_INDEX="$TMP/index" \
+                    XPM_CACHE_DIR="$TMP/cache-stats-opt$n" XPM_STATS_URL="" \
+                    "$XPM" add greeter 2>&1) && rc=0 || rc=$? ;;
+        esac
+        if [ $rc -ne 0 ] || [ "$(ping_count)" != "2" ]; then
+            optout_ok=0
+            say_fail "stats: opt-out $variant (rc=$rc pings=$(ping_count))"
+        fi
+    done
+    if [ $optout_ok -eq 1 ]; then
+        say_pass "stats: XPM_NO_STATS / DO_NOT_TRACK / stats=false / empty XPM_STATS_URL all opt out"
+    fi
+
+    # One retry, same event_id: first response 500, then 204.
+    : > "$STATS_LOG"; echo failfirst > "$STATS_MODE"
+    cd "$TMP"; "$XPM" new statretry >/dev/null; cd "$TMP/statretry"
+    out=$(env XPM_NO_STATS=0 DO_NOT_TRACK=0 XPM_INDEX="$TMP/index" \
+        XPM_CACHE_DIR="$TMP/cache-stats-retry" XPM_STATS_URL="$STATS_URL" \
+        "$XPM" add greeter 2>&1) && rc=0 || rc=$?
+    echo ok > "$STATS_MODE"
+    if [ $rc -eq 0 ] && [ "$(ping_count)" = "2" ] \
+        && [ "$(sed -n 1p "$STATS_LOG")" = "$(sed -n 2p "$STATS_LOG")" ]; then
+        say_pass "stats: one retry reuses the same event_id"
+    else
+        say_fail "stats: one retry reuses the same event_id (rc=$rc log=$(cat "$STATS_LOG"))"
+    fi
+
+    # Endpoint down: install still succeeds.
+    cd "$TMP"; "$XPM" new statdown >/dev/null; cd "$TMP/statdown"
+    out=$(env XPM_NO_STATS=0 DO_NOT_TRACK=0 XPM_INDEX="$TMP/index" \
+        XPM_CACHE_DIR="$TMP/cache-stats-down" XPM_STATS_URL="http://127.0.0.1:1" \
+        "$XPM" add greeter 2>&1) && rc=0 || rc=$?
+    if [ $rc -eq 0 ] && printf '%s' "$out" | grep -qF "added greeter 0.1.0"; then
+        say_pass "stats: unreachable endpoint never fails an install"
+    else
+        say_fail "stats: unreachable endpoint never fails an install (rc=$rc out=$(printf '%s' "$out" | tail -3))"
+    fi
+
+    kill $MOCK_PID 2>/dev/null
+else
+    say_fail "stats: python3 + curl available for the mock endpoint test"
+fi
 
 # ---------- summary ----------
 echo "----------------------------------------"
