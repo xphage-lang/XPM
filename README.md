@@ -62,7 +62,10 @@ tool only.
 
 Download the archive for your platform from the
 [latest XPM release](https://github.com/xphage-lang/XPM/releases/latest)
-(Linux x86_64/ARM64, macOS arm64/x86_64, Windows x86_64/ARM64),
+(Linux x86_64/ARM64, macOS arm64 (Apple Silicon only --
+Intel Macs are no longer supported, as the Intel runners are
+retired), Windows x86_64/ARM64; Android/Termux has no
+prebuilt archive yet -- build from source),
 extract it, and put `xpm` on your `PATH` (Windows: `xpm.exe`, keeping
 the bundled `.dll` files next to it). You also need the
 [latest XPhage release](https://github.com/xphage-lang/XPhage/releases/latest)
