@@ -205,6 +205,7 @@ name = "shouter"
 version = "0.1.0"
 description = "Shouts greetings (depends on greeter)"
 authors = ["XPM E2E"]
+publisher = "xpm-e2e"
 license = "MIT"
 edition = "2025"
 repository = "file://$TMP/shouter"
@@ -266,6 +267,12 @@ echo "dirty" >> "$TMP/greeter/README.md"
 expect_fail "publish refuses a dirty tree" "$XPM" publish --index="$TMP/index"
 git -C "$TMP/greeter" checkout -- README.md
 expect_fail "publish refuses a duplicate version" "$XPM" publish --index="$TMP/index"
+sed -i 's/^publisher = .*/publisher = "Greeter Team"/' "$TMP/greeter/xpm.toml"
+expect_fail_out "publish refuses a display-name publisher" "display name" "$XPM" publish --index="$TMP/index"
+git -C "$TMP/greeter" checkout -- xpm.toml
+sed -i 's|^repository = .*|repository = "https://github.com/someone-else/greeter"|' "$TMP/greeter/xpm.toml"
+expect_fail_out "publish refuses publisher/repository owner mismatch" "does not match the repository owner" "$XPM" publish --index="$TMP/index"
+git -C "$TMP/greeter" checkout -- xpm.toml
 
 # ---------- 9. consume from the index by name ----------
 cd "$TMP"
@@ -322,6 +329,7 @@ name = "yankee"
 version = "0.1.0"
 description = "Yank round-trip regression package"
 authors = ["XPM E2E"]
+publisher = "xpm-e2e"
 license = "MIT"
 edition = "2025"
 repository = "file://$TMP/yankee"
@@ -416,6 +424,7 @@ name = "signer"
 version = "0.1.0"
 description = "Signed demo library"
 authors = ["XPM E2E"]
+publisher = "xpm-e2e"
 license = "MIT"
 edition = "2025"
 repository = "file://$TMP/signer"
