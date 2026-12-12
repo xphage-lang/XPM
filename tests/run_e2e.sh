@@ -28,6 +28,10 @@ export XPM_CACHE_DIR="$TMP/cache"
 # require_signatures, index config) can never leak into tests.
 mkdir -p "$TMP/home"
 export HOME="$TMP/home"
+# Runners may preset XDG_* to the real account dirs; isolate
+# those too or config/keygen would escape the sandbox.
+export XDG_CONFIG_HOME="$TMP/home/.config"
+export XDG_CACHE_HOME="$TMP/home/.cache"
 echo "xpm e2e scratch: $TMP"
 FAILN=0
 PASSN=0
