@@ -23,6 +23,31 @@ of the release notes, not an afterthought.
 
 ## [Unreleased]
 
+### Added
+
+- `xpm keygen` now ends with the next steps (publish a new
+  version, share only the public key); the signed-publish
+  flow is documented end to end in the README's *Signing*
+  section.
+
+### Fixed
+
+- User config, cache and `~` expansion now honour
+  `$XDG_CONFIG_HOME` / `$XDG_CACHE_HOME` and `$HOME` before
+  the OS account database, so `xpm keygen`, the signing key
+  lookup and `require_signatures` agree in CI sandboxes,
+  containers and Termux (where the passwd home is not the
+  real config home).
+
+### Removed
+
+- macOS x86_64 (Intel) release archives: the Intel Mac
+  runners are retired and the extra build time/compute is
+  not sustainable; macOS arm64 (Apple Silicon) continues.
+  The installer now says so plainly instead of 404ing, and
+  likewise explains that Android/Termux has no prebuilt
+  archive yet (source build).
+
 ### Security
 
 - Ed25519 registry signing: `xpm keygen` creates a local signing
