@@ -23,6 +23,8 @@ of the release notes, not an afterthought.
 
 ## [Unreleased]
 
+## [0.1.2] - 2026-12-12
+
 ### Added
 
 - `xpm keygen` now ends with the next steps (publish a new
