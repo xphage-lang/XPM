@@ -392,6 +392,39 @@ validator gate verifies signatures cryptographically too, so a
 tampered entry cannot merge into the registry. Full guide:
 `guides/signing-releases.md` in the Spore repository.
 
+## Download statistics (anonymous, opt-out)
+
+So the Spore site can show real-time install counts, after a registry
+package is actually downloaded **and verified** (checksum, and signature
+when signed) XPM sends one anonymous ping to the official stats
+endpoint (`https://xphage.pages.dev`):
+
+```json
+{ "package": "greeter", "version": "0.1.0", "event_id": "<random single-use id>" }
+```
+
+Exactly those three fields — no username, hostname, project name or path,
+repository URL, OS, or XPM version, and no persistent identifier.
+`event_id` is generated fresh per download and exists only so the one
+allowed retry is not double-counted. Cache hits, path/git-direct
+dependencies, `publish`, and other non-download commands never ping.
+The ping is fire-and-forget (2-second timeout, at most one retry, sent
+with `curl` when available): any failure is silently ignored and can
+never fail or noticeably slow an install. Counts therefore mean
+"installs reported by XPM" (including CI), shown separately from
+git-host release-asset download counts.
+
+Opt out — honoured before any request is made — with any of:
+
+- `XPM_NO_STATS=1`
+- `DO_NOT_TRACK=1`
+- `stats = false` in `~/.config/xpm/config.toml`
+- `XPM_STATS_URL=` (empty)
+
+Self-hosted registries can run their own copy of the stats Worker and
+point XPM at it with `XPM_STATS_URL=https://stats.example.com` (the
+`/v1/download` path is appended unless already present).
+
 ## Implementation notes
 
 - **Language: XPhage.** The brief anticipated a possible blocker — no
