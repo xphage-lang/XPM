@@ -55,7 +55,9 @@ That is all. `.github/workflows/release.yml` then:
    - `x86_64-unknown-linux-gnu` (ubuntu-24.04)
    - `aarch64-unknown-linux-gnu` (ubuntu-24.04-arm)
    - `aarch64-apple-darwin` (macos-15)
-   - `x86_64-apple-darwin` (macos-15-intel)
+   (macOS x86_64/Intel is intentionally not built: the
+   Intel Mac runners are retired and the extra build
+   time/compute is not sustainable -- Apple Silicon only.)
    - `x86_64-pc-windows-gnu` (windows-2022)
    - `aarch64-pc-windows-gnullvm` (windows-11-arm)
 
