@@ -6,6 +6,7 @@
 [![Latest Release](https://img.shields.io/github/v/release/xphage-lang/XPM?style=flat&label=release&color=6C63FF)](https://github.com/xphage-lang/XPM/releases/latest)
 [![License](https://img.shields.io/badge/license-AGPL--3.0-00B8D4?style=flat)](LICENSE)
 [![Written in XPhage](https://img.shields.io/badge/written%20in-XPhage-E040FB?style=flat)](https://github.com/xphage-lang/XPhage)
+[![The XPM Book](https://img.shields.io/badge/book-The%20XPM%20Book-6C63FF?style=flat)](https://xphage-lang.github.io/xpm-book/)
 
 XPM is the package manager for the [XPhage](https://github.com/xphage-lang/XPhage)
 programming language: Cargo-style project scaffolding, builds, git-based
@@ -17,6 +18,15 @@ a **Spore** registry index. It is the first of the three ecosystem tools
 > Ed25519 signed publishing with strict publisher-username identity, and
 > anonymous install counting. See *Limitations* for what is deliberately
 > not here yet.
+
+## Documentation
+
+**[The XPM Book](https://xphage-lang.github.io/xpm-book/)** is the official
+guide and reference for XPM, modelled on the Cargo Book. It covers getting
+started, dependencies, the manifest and lockfile, building and running,
+publishing and signing, registries and configuration, continuous
+integration, and a complete per-command reference. The book always follows
+the latest XPM release.
 
 ## Hosting plan
 
