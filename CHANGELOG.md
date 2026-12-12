@@ -23,6 +23,8 @@ of the release notes, not an afterthought.
 
 ## [Unreleased]
 
+## [0.1.6] - 2026-12-12
+
 ### Security
 
 - Consumer-side signing-key revocation enforcement: an install
