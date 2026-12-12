@@ -211,7 +211,7 @@ tool will build on):
 name        = "greeter"
 description = "Demo greeting library"
 repository  = "file:///path/to/greeter"
-publisher   = "XPM E2E"
+publisher   = "xpm-e2e"
 license     = "MIT"
 keywords    = ["greeting", "demo"]
 homepage    = "https://example.com/greeter"
@@ -256,7 +256,7 @@ edition     = "2025"
 repository  = "https://gitlab.com/you/my-app"   # any git host: GitHub, GitLab, Codeberg/Gitea, self-hosted; https/ssh/git/scp-style URLs all work
 keywords    = ["cli"]                            # shown on the Spore site
 # homepage  = "https://example.com/my-app"       # shown on the Spore site
-# publisher = "your-team"                        # defaults to authors[0]
+# publisher = "your-username"                    # REQUIRED to publish: profile/organisation username only, never a display name (defaults to authors[0] only when that is itself a username)
 # xphage_min = "0.1.0"                           # minimum compiler version
 
 [dependencies]
