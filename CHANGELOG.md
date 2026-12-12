@@ -23,6 +23,12 @@ of the release notes, not an afterthought.
 
 ## [Unreleased]
 
+### Changed
+
+- The README and repository description now link to The XPM Book, the
+  official guide and reference that follows the latest XPM release.
+
+
 ## [0.1.5] - 2026-12-12
 
 ### Changed
