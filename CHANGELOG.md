@@ -23,6 +23,20 @@ of the release notes, not an afterthought.
 
 ## [Unreleased]
 
+### Security
+
+- Ed25519 registry signing: `xpm keygen` creates a local signing
+  key (private half in a `0600` file, never printed or
+  committed); `xpm publish` signs the canonical entry payload
+  (name, version, repository, commit, sha256) and records
+  per-version `public_key` + `signature`; resolution verifies
+  the signature before downloading and hard-fails on an invalid,
+  malformed or incomplete one. Unsigned legacy entries warn
+  clearly, and `require_signatures` (config, environment or
+  `--require-signatures`) refuses them. Re-publishing preserves
+  existing versions' signatures and maintainer metadata
+  (`pub_key`, `stats_url`).
+
 ## [0.1.1] - 2026-12-11
 
 XPM v0.1.1 — a small, focused release since
