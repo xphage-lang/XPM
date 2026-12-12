@@ -25,21 +25,11 @@ of the release notes, not an afterthought.
 
 ### Added
 
-- Anonymous download statistics: after a registry package is
-  downloaded and verified (never on a cache hit, never for
-  path/git-direct dependencies or `publish`), XPM sends one
-  fire-and-forget ping carrying exactly
-  `{package, version, event_id}` — a fresh single-use id for
-  retry de-duplication, no user/machine/project identifier —
-  so Spore can show real-time install counts. A short
-  timeout, at most one retry with the same `event_id`, and
-  every failure is ignored, so counting can never fail or
-  noticeably slow an install. Opt out with `XPM_NO_STATS=1`,
-  `DO_NOT_TRACK=1`, `stats = false` in
-  `~/.config/xpm/config.toml`, or an empty `XPM_STATS_URL`;
-  `XPM_STATS_URL` also points the ping at a self-hosted
-  stats endpoint. See the README's *Download statistics*
-  section.
+- Anonymous install counting for Spore download counts, with
+  opt-outs (`XPM_NO_STATS=1`, `DO_NOT_TRACK=1`,
+  `stats = false` in `~/.config/xpm/config.toml`, or an
+  empty `XPM_STATS_URL`); `XPM_STATS_URL` can also point at
+  a self-hosted endpoint.
 
 ## [0.1.3] - 2026-12-12
 
