@@ -23,6 +23,15 @@ of the release notes, not an afterthought.
 
 ## [Unreleased]
 
+### Changed
+
+- `xpm publish` now requires a publisher username:
+  `[package].publisher` must be your profile or organisation
+  username on your git host. Personal or organisation display
+  names are refused before anything is written, as is a
+  username that does not own the declared repository URL.
+
+
 ## [0.1.4] - 2026-12-12
 
 ### Added
