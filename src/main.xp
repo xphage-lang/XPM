@@ -260,14 +260,30 @@ pulse manifest_load(dir: str) -> PkgManifest {
 
 // ---------- config / index ----------
 
+// Environment-first home/config resolution: $XDG_CONFIG_HOME /
+// $XDG_CACHE_HOME, then $HOME, then the OS account database
+// (os_config_dir/os_home_dir). Honouring $HOME matters for
+// CI sandboxes, containers and Termux, where the passwd home
+// is not where the user's config actually lives -- and it is
+// what makes `xpm keygen` land where `xpm publish` looks.
+pulse env_home() -> str {
+    atom h = env_or("HOME", "")
+    if h != "" { return h }
+    shadow home = ""
+    probe os_home_dir() {
+        diverge Option.Some(d) -> { home = d }
+        diverge Option.None -> { }
+    }
+    return home
+}
+
 pulse cache_dir() -> str {
     atom c = env_or("XPM_CACHE_DIR", "")
     if c != "" { return c }
-    shadow home = ""
-    probe os_home_dir() {
-        diverge Option.Some(h) -> { home = h }
-        diverge Option.None -> { die("cannot determine home directory (set XPM_CACHE_DIR)") }
-    }
+    atom xdg = env_or("XDG_CACHE_HOME", "")
+    if xdg != "" { return path_join(xdg, "xpm") }
+    atom home = env_home()
+    if home == "" { die("cannot determine home directory (set XPM_CACHE_DIR)") }
     return path_join(path_join(home, ".cache"), "xpm")
 }
 
@@ -279,10 +295,16 @@ pulse cache_dir() -> str {
 // XPM_SIGNING_KEY, XPM_REQUIRE_SIGNATURES=1/0.
 
 pulse user_config_path() -> str {
-    shadow cfg_dir = ""
-    probe os_config_dir() {
-        diverge Option.Some(d) -> { cfg_dir = d }
-        diverge Option.None -> { }
+    shadow cfg_dir = env_or("XDG_CONFIG_HOME", "")
+    if cfg_dir == "" {
+        atom home = env_or("HOME", "")
+        if home != "" { cfg_dir = path_join(home, ".config") }
+    }
+    if cfg_dir == "" {
+        probe os_config_dir() {
+            diverge Option.Some(d) -> { cfg_dir = d }
+            diverge Option.None -> { }
+        }
     }
     if cfg_dir == "" { return "" }
     return path_join(path_join(cfg_dir, "xpm"), "config.toml")
@@ -314,11 +336,7 @@ pulse require_signatures() -> bool {
 
 pulse expand_home(p: str) -> str {
     if p == "~" || str_starts_with(p, "~/") || str_starts_with(p, "~\\") {
-        shadow home = ""
-        probe os_home_dir() {
-            diverge Option.Some(h) -> { home = h }
-            diverge Option.None -> { }
-        }
+        atom home = env_home()
         if home != "" { return path_join(home, str_slice_from(p, 2)) }
     }
     return p
@@ -508,8 +526,10 @@ pulse index_loc_raw(flag: str, man: ref PkgManifest) -> str {
     atom e = env_or("XPM_INDEX", "")
     if e != "" { return e }
     shadow cfg_dir = ""
+    atom ucp = user_config_path()
+    if ucp != "" { cfg_dir = dir_name(dir_name(ucp)) }
     probe os_config_dir() {
-        diverge Option.Some(d) -> { cfg_dir = d }
+        diverge Option.Some(d) -> { if cfg_dir == "" { cfg_dir = d } }
         diverge Option.None -> { }
     }
     if cfg_dir != "" {
@@ -1827,6 +1847,9 @@ pulse cmd_keygen(path_arg: str, force: bool) -> void {
     beam f"  public key file: {pub_path}"
     beam "  keep the private key file secret and backed up; never commit it."
     beam "  `xpm publish` will now sign new registry entries with this key."
+    beam "  next: publish a new version of your package; consumers can"
+    beam "  then require signatures (require_signatures = true). Share"
+    beam "  only the public key above -- never the private key file."
 }
 
 // ---------- command: publish ----------
