@@ -23,6 +23,8 @@ of the release notes, not an afterthought.
 
 ## [Unreleased]
 
+## [0.1.5] - 2026-12-12
+
 ### Changed
 
 - `xpm publish` now requires a publisher username:
