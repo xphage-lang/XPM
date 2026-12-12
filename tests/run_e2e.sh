@@ -24,6 +24,10 @@ fi
 
 TMP=$(mktemp -d /tmp/xpm-e2e.XXXXXX)
 export XPM_CACHE_DIR="$TMP/cache"
+# Isolate HOME so a developer's real ~/.config/xpm (signing key,
+# require_signatures, index config) can never leak into tests.
+mkdir -p "$TMP/home"
+export HOME="$TMP/home"
 echo "xpm e2e scratch: $TMP"
 FAILN=0
 PASSN=0
@@ -39,6 +43,17 @@ expect_out() {
         say_pass "$desc"
     else
         say_fail "$desc (rc=$rc; wanted '$want'; got: $(printf '%s' "$out" | tail -3))"
+    fi
+}
+
+# expect_fail_out <desc> <substring> <cmd...>
+expect_fail_out() {
+    desc=$1; want=$2; shift 2
+    out=$("$@" 2>&1) && rc=0 || rc=$?
+    if [ $rc -ne 0 ] && printf '%s' "$out" | grep -qF "$want"; then
+        say_pass "$desc"
+    else
+        say_fail "$desc (rc=$rc; wanted failure mentioning '$want'; got: $(printf '%s' "$out" | tail -3))"
     fi
 }
 
@@ -350,13 +365,178 @@ for want in 'trust_level = "verified"' 'keywords = ["yank"]' 'homepage = "https:
         say_fail "maintainer metadata survives re-publish: $want (entry: $(cat "$YENTRY"))"
     fi
 done
-SPORE="${SPORE:-$HOME/workspace/spore/spore}"
+SPORE="${SPORE:-$REPO/../spore/spore}"
 if [ -f "$SPORE" ]; then
     # Via sh: a fresh checkout may not carry the +x bit.
     expect_out "spore validate accepts the rewritten entry" "0 error(s)" sh "$SPORE" validate "$TMP/yankindex"
 else
     say_fail "spore validator available at $SPORE"
 fi
+
+# ---------- 12. Ed25519 signing ----------
+# keygen -> signed publish -> verified add; tamper, incomplete
+# and unsigned entries; require_signatures; signature
+# preservation across re-publish; key rotation.
+cd "$TMP"
+out=$("$XPM" keygen 2>&1) && rc=0 || rc=$?
+KEY="$TMP/home/.config/xpm/signing.key"
+if [ $rc -eq 0 ] && [ -f "$KEY" ] && [ -f "$KEY.pub" ] \
+    && printf '%s' "$out" | grep -qF "public key: ed25519:"; then
+    say_pass "xpm keygen creates a signing key"
+else
+    say_fail "xpm keygen (rc=$rc; got: $out)"
+fi
+MODE=$(stat -c %a "$KEY" 2>/dev/null || stat -f %Lp "$KEY" 2>/dev/null)
+if [ "$MODE" = "600" ]; then
+    say_pass "private key file is mode 0600"
+else
+    say_fail "private key file is mode 0600 (got $MODE)"
+fi
+PRIV=$(grep '^private_key' "$KEY" | grep -o '[0-9a-f]\{64\}')
+if [ -n "$PRIV" ] && ! printf '%s' "$out" | grep -qF "$PRIV"; then
+    say_pass "keygen never prints the private key"
+else
+    say_fail "keygen never prints the private key"
+fi
+expect_fail "keygen refuses to overwrite without --force" "$XPM" keygen
+
+"$XPM" new signer --lib >/dev/null
+cat > "$TMP/signer/xpm.toml" <<EOF
+[package]
+name = "signer"
+version = "0.1.0"
+description = "Signed demo library"
+authors = ["XPM E2E"]
+license = "MIT"
+edition = "2025"
+repository = "file://$TMP/signer"
+
+[dependencies]
+
+[lib]
+path = "src/lib.xh"
+EOF
+cd "$TMP/signer"
+gitc add -A
+gitc commit -qm "signer 0.1.0"
+mkdir -p "$TMP/signindex"
+git init -q "$TMP/signindex"
+expect_out "publish signs when a key exists" "signed: Ed25519 ed25519:" \
+    "$XPM" publish --index="$TMP/signindex"
+SENTRY="$TMP/signindex/packages/signer.toml"
+if grep -qE '^public_key = "ed25519:[0-9a-f]{64}"' "$SENTRY" \
+    && grep -qE '^signature = "ed25519:[0-9a-f]{128}"' "$SENTRY"; then
+    say_pass "signed entry carries public_key + signature"
+else
+    say_fail "signed entry carries public_key + signature (entry: $(cat "$SENTRY"))"
+fi
+if [ -f "$SPORE" ]; then
+    expect_out "spore validator verifies the signed entry" "0 error(s)" \
+        sh "$SPORE" validate "$TMP/signindex"
+fi
+cp "$SENTRY" "$TMP/signer.toml.good"
+
+cd "$TMP"
+"$XPM" new signapp >/dev/null
+cd "$TMP/signapp"
+expect_out "add verifies the Ed25519 signature" \
+    "Verified Ed25519 signature for signer v0.1.0" \
+    env XPM_INDEX="$TMP/signindex" "$XPM" add signer
+
+# Tamper: flip the first hex digit of the recorded checksum.
+SHA1=$(grep '^sha256' "$SENTRY" | grep -o '[0-9a-f]\{64\}' | head -1)
+FIRST=$(printf '%s' "$SHA1" | cut -c1)
+if [ "$FIRST" = "0" ]; then REP=1; else REP=0; fi
+sed -i "s/^sha256 = \"$FIRST/sha256 = \"$REP/" "$SENTRY"
+cd "$TMP"
+"$XPM" new tamperapp >/dev/null
+cd "$TMP/tamperapp"
+expect_fail_out "tampered entry is refused at add" \
+    "signature verification FAILED" \
+    env XPM_INDEX="$TMP/signindex" "$XPM" add signer
+if [ -f "$SPORE" ]; then
+    expect_fail_out "spore validator rejects the tampered entry" \
+        "signature verification failed" sh "$SPORE" validate "$TMP/signindex"
+fi
+cp "$TMP/signer.toml.good" "$SENTRY"
+
+# Incomplete: signature without public_key.
+sed -i '/^public_key/d' "$SENTRY"
+cd "$TMP"
+"$XPM" new incapp >/dev/null
+cd "$TMP/incapp"
+expect_fail_out "incomplete signature is refused at add" \
+    "incomplete signature" \
+    env XPM_INDEX="$TMP/signindex" "$XPM" add signer
+cp "$TMP/signer.toml.good" "$SENTRY"
+
+# Unsigned legacy: strip both fields. Warns, installs; refused
+# when signatures are required (env and config forms).
+sed -i '/^public_key/d;/^signature/d' "$SENTRY"
+cd "$TMP"
+"$XPM" new unsignedapp >/dev/null
+cd "$TMP/unsignedapp"
+out=$(XPM_INDEX="$TMP/signindex" "$XPM" add signer 2>&1) && rc=0 || rc=$?
+if [ $rc -eq 0 ] && printf '%s' "$out" | grep -qF "is unsigned" \
+    && printf '%s' "$out" | grep -qF "added signer 0.1.0"; then
+    say_pass "unsigned legacy entry warns and installs"
+else
+    say_fail "unsigned legacy entry warns and installs (rc=$rc; got: $out)"
+fi
+cd "$TMP"
+"$XPM" new strictapp >/dev/null
+cd "$TMP/strictapp"
+expect_fail_out "require_signatures (env) refuses unsigned" \
+    "refusing because signatures are required" \
+    env XPM_INDEX="$TMP/signindex" XPM_REQUIRE_SIGNATURES=1 "$XPM" add signer
+mkdir -p "$TMP/home/.config/xpm"
+printf 'require_signatures = true\n' > "$TMP/home/.config/xpm/config.toml"
+expect_fail_out "require_signatures (config) refuses unsigned" \
+    "refusing because signatures are required" \
+    env XPM_INDEX="$TMP/signindex" "$XPM" add signer
+rm "$TMP/home/.config/xpm/config.toml"
+cp "$TMP/signer.toml.good" "$SENTRY"
+
+# Re-publish unsigned: the old version's signature must survive
+# the entry rewrite, and only the new version is unsigned.
+cd "$TMP/signer"
+sed -i 's/^version = "0.1.0"/version = "0.2.0"/' xpm.toml
+gitc add -A
+gitc commit -qm "signer 0.2.0"
+expect_out "publish --unsigned is explicit" "signed: no (unsigned entry)" \
+    "$XPM" publish --unsigned --index="$TMP/signindex"
+NSIG=$(grep -c '^signature = ' "$SENTRY")
+if [ "$NSIG" = "1" ] && grep -qF 'version = "0.2.0"' "$SENTRY"; then
+    say_pass "previous signature survives re-publish rewrite"
+else
+    say_fail "previous signature survives re-publish rewrite (signatures=$NSIG; entry: $(cat "$SENTRY"))"
+fi
+
+# Explicitly configured but missing key: hard failure.
+sed -i 's/^version = "0.2.0"/version = "0.3.0"/' xpm.toml
+gitc add -A
+gitc commit -qm "signer 0.3.0"
+expect_fail_out "missing explicit signing key fails publish" \
+    "signing key not found" \
+    env XPM_SIGNING_KEY="$TMP/no-such.key" "$XPM" publish --index="$TMP/signindex"
+
+# Key rotation: a new key signs the next version, loudly.
+expect_out "keygen --force rotates the key" "created Ed25519 signing key" \
+    "$XPM" keygen --force
+out=$("$XPM" publish --index="$TMP/signindex" 2>&1) && rc=0 || rc=$?
+NSIG=$(grep -c '^signature = ' "$SENTRY")
+if [ $rc -eq 0 ] && printf '%s' "$out" | grep -qF "key rotation" \
+    && [ "$NSIG" = "2" ]; then
+    say_pass "rotated key signs new version with a warning"
+else
+    say_fail "rotated key signs new version (rc=$rc signatures=$NSIG; got: $out)"
+fi
+if [ -f "$SPORE" ]; then
+    expect_out "spore validator accepts rotated-key entry" "0 error(s)" \
+        sh "$SPORE" validate "$TMP/signindex"
+fi
+# Private keys live only in this scratch tree, deleted below.
+rm -f "$KEY" "$KEY.pub"
 
 # ---------- summary ----------
 echo "----------------------------------------"
