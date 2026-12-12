@@ -1,5 +1,5 @@
 // ============================================================
-// XPM -- the XPhage package manager (v0.2.0).
+// XPM -- the XPhage package manager (v0.1.2).
 //
 // Written in XPhage itself (dogfooding): file/process work is
 // all the stdlib io/os modules, driven through util.xh; TOML is
@@ -2129,7 +2129,7 @@ pulse cmd_publish(index_flag: str, backend: str, unsigned: bool) -> void {
 // ---------- main ----------
 
 pulse usage_text() -> str {
-    shadow t = "xpm 0.2.0 -- the XPhage package manager\n\n"
+    shadow t = "xpm 0.1.2 -- the XPhage package manager\n\n"
     t = t + "Usage: xpm <command> [options]\n\n"
     t = t + "Commands:\n"
     t = t + "  new <name> [--lib]     create a new project (or library package)\n"
@@ -2175,7 +2175,7 @@ pulse main() {
     }
     atom cmd = args.get(1)
     if cmd == "version" || cmd == "--version" {
-        beam "xpm 0.2.0"
+        beam "xpm 0.1.2"
         os_exit(0)
     }
     if cmd == "help" || cmd == "--help" || cmd == "-h" {
