@@ -21,9 +21,12 @@
 //     index location is a local directory, a file:// path, or
 //     a git repository cloned into the cache, and is always
 //     overridable via XPM_INDEX / --index / config.
-//   * Ed25519 signing is not implemented (no working crypto in
-//     the stdlib yet); checksums are mandatory, signatures are
-//     a documented not-yet item and are simply absent.
+//   * Ed25519 registry signing (spec section 9): `xpm keygen`
+//     creates a local signing key (private half never leaves
+//     the machine), `xpm publish` signs the canonical entry
+//     payload, and resolution verifies the signature before
+//     downloading. Unsigned legacy entries warn (migration);
+//     require_signatures turns that warning into a hard error.
 //   * Publish writes the index entry into a local index working
 //     copy instead of opening a hosted pull request.
 // ============================================================
@@ -32,6 +35,7 @@
 ~link "os"
 ~link "string"
 ~link "collections"
+~link "crypt"
 
 // ---------- model ----------
 
@@ -75,6 +79,8 @@ forge IdxVer {
     xphage_min: str
     yanked: bool
     yanked_reason: str
+    public_key: str
+    signature: str
 }
 
 forge IdxEntry {
@@ -86,6 +92,8 @@ forge IdxEntry {
     homepage: str
     keywords: Vec<str>
     trust_level: str
+    pub_key: str
+    stats_url: str
     versions: Vec<IdxVer>
 }
 
@@ -263,6 +271,227 @@ pulse cache_dir() -> str {
     return path_join(path_join(home, ".cache"), "xpm")
 }
 
+// ---- user config + signing --------------------------------
+// ~/.config/xpm/config.toml (os_config_dir()/xpm/config.toml).
+// Recognised keys (root or [registry]): index (above),
+// signing_key (path to the Ed25519 key file), and
+// require_signatures (bool). Environment overrides:
+// XPM_SIGNING_KEY, XPM_REQUIRE_SIGNATURES=1/0.
+
+pulse user_config_path() -> str {
+    shadow cfg_dir = ""
+    probe os_config_dir() {
+        diverge Option.Some(d) -> { cfg_dir = d }
+        diverge Option.None -> { }
+    }
+    if cfg_dir == "" { return "" }
+    return path_join(path_join(cfg_dir, "xpm"), "config.toml")
+}
+
+pulse config_str(key: str) -> str {
+    atom cf = user_config_path()
+    if cf == "" || !io_is_file(cf) { return "" }
+    atom doc = toml_parse(must_read(cf))
+    atom v = toml_str_or(doc, "", key, "")
+    if v != "" { return v }
+    return toml_str_or(doc, "registry", key, "")
+}
+
+pulse config_bool(key: str) -> bool {
+    atom cf = user_config_path()
+    if cf == "" || !io_is_file(cf) { return false }
+    atom doc = toml_parse(must_read(cf))
+    if toml_bool_or(doc, "", key, false) { return true }
+    return toml_bool_or(doc, "registry", key, false)
+}
+
+pulse require_signatures() -> bool {
+    atom e = env_or("XPM_REQUIRE_SIGNATURES", "")
+    if e == "1" || e == "true" || e == "yes" { return true }
+    if e == "0" || e == "false" || e == "no" { return false }
+    return config_bool("require_signatures")
+}
+
+pulse expand_home(p: str) -> str {
+    if p == "~" || str_starts_with(p, "~/") || str_starts_with(p, "~\\") {
+        shadow home = ""
+        probe os_home_dir() {
+            diverge Option.Some(h) -> { home = h }
+            diverge Option.None -> { }
+        }
+        if home != "" { return path_join(home, str_slice_from(p, 2)) }
+    }
+    return p
+}
+
+forge SigningKey {
+    present: bool
+    explicit: bool
+    path: str
+    public_key: str
+    private_hex: str
+}
+
+// Where the signing key lives: $XPM_SIGNING_KEY (or the
+// --signing-key flag, which sets it) > signing_key in the user
+// config > <config>/xpm/signing.key (where `xpm keygen`
+// writes by default). `explicit` distinguishes "the user
+// configured a key" (missing/invalid = hard error at publish)
+// from the default location simply not existing yet.
+pulse signing_key_location() -> SigningKey {
+    atom e = env_or("XPM_SIGNING_KEY", "")
+    if e != "" {
+        return spawn SigningKey { present: false, explicit: true,
+            path: expand_home(e), public_key: "", private_hex: "" }
+    }
+    atom c = config_str("signing_key")
+    if c != "" {
+        return spawn SigningKey { present: false, explicit: true,
+            path: expand_home(c), public_key: "", private_hex: "" }
+    }
+    atom cf = user_config_path()
+    if cf != "" {
+        return spawn SigningKey { present: false, explicit: false,
+            path: path_join(dir_name(cf), "signing.key"),
+            public_key: "", private_hex: "" }
+    }
+    return spawn SigningKey { present: false, explicit: false,
+        path: "", public_key: "", private_hex: "" }
+}
+
+pulse is_lower_hex(s: str, n: int) -> bool {
+    if s.len() != n { return false }
+    shadow i = 0
+    while i < n {
+        atom ch = s.slice(i, i + 1)
+        if !((ch >= "0" && ch <= "9") || (ch >= "a" && ch <= "f")) {
+            return false
+        }
+        i += 1
+    }
+    return true
+}
+
+// "ed25519:<64 lowercase hex>" -> the hex, or "" if malformed.
+pulse ed25519_key_hex(v: str) -> str {
+    if !str_starts_with(v, "ed25519:") { return "" }
+    atom hex = str_slice_from(v, 8)
+    if !is_lower_hex(hex, 64) { return "" }
+    return hex
+}
+
+// "ed25519:<128 lowercase hex>" -> the hex, or "" if malformed.
+pulse ed25519_sig_hex(v: str) -> str {
+    if !str_starts_with(v, "ed25519:") { return "" }
+    atom hex = str_slice_from(v, 8)
+    if !is_lower_hex(hex, 128) { return "" }
+    return hex
+}
+
+// The canonical payload an Ed25519 registry signature covers
+// (spec section 9, payload version 1). Every implementation
+// (XPM, the Spore validators, the Spore site) must construct
+// exactly these bytes:
+//   spore-entry-v1\n
+//   name=<name>\nversion=<version>\nrepository=<repo>\n
+//   commit=<commit>\nsha256=<tree checksum>\n
+// Field values containing a newline would make the encoding
+// ambiguous, so callers reject them before signing/verifying.
+pulse entry_payload(name: str, version: str, repository: str,
+                    commit: str, sha256: str) -> str {
+    return "spore-entry-v1\n"
+        + "name=" + name + "\n"
+        + "version=" + version + "\n"
+        + "repository=" + repository + "\n"
+        + "commit=" + commit + "\n"
+        + "sha256=" + sha256 + "\n"
+}
+
+pulse payload_field_ok(v: str) -> bool {
+    return str_find(v, "\n") < 0 && str_find(v, "\r") < 0
+}
+
+// Verify one index version's signature before it is fetched.
+// Signed + valid: proceed. Signed + invalid/malformed/
+// incomplete: hard error, always. Unsigned (legacy entries
+// published before signing existed): warn clearly, unless
+// require_signatures is on, in which case it is a hard error
+// too. The key is the version's own public_key (per-version,
+// so key rotation never invalidates older releases), falling
+// back to the legacy package-level pub_key the spec reserved.
+pulse verify_entry_signature(entry: ref IdxEntry, iv: ref IdxVer) -> void {
+    shadow key = iv.public_key
+    if key == "" { key = entry.pub_key }
+    if key == "" && iv.signature == "" {
+        atom msg = f"registry entry '{entry.name}' {iv.version} is unsigned (published before Ed25519 signing, or without a signing key); its commit pin and sha256 checksum are still verified, but its publisher is not authenticated. Publishers: run `xpm keygen` once, then re-publish a new version to sign it. Consumers: set require_signatures = true in ~/.config/xpm/config.toml (or XPM_REQUIRE_SIGNATURES=1) to refuse unsigned entries"
+        if require_signatures() {
+            die(msg + " -- refusing because signatures are required")
+        }
+        warn(msg)
+        return
+    }
+    if key == "" || iv.signature == "" {
+        die(f"registry entry '{entry.name}' {iv.version} has an incomplete signature (public_key and signature must appear together); refusing to install")
+    }
+    atom key_hex = ed25519_key_hex(key)
+    if key_hex == "" {
+        die(f"registry entry '{entry.name}' {iv.version} has a malformed public_key (expected 'ed25519:' followed by 64 lowercase hex characters); refusing to install")
+    }
+    atom sig_hex = ed25519_sig_hex(iv.signature)
+    if sig_hex == "" {
+        die(f"registry entry '{entry.name}' {iv.version} has a malformed signature (expected 'ed25519:' followed by 128 lowercase hex characters); refusing to install")
+    }
+    if !payload_field_ok(entry.name) || !payload_field_ok(iv.version)
+        || !payload_field_ok(entry.repository)
+        || !payload_field_ok(iv.commit) || !payload_field_ok(iv.sha256) {
+        die(f"registry entry '{entry.name}' {iv.version} has a field containing a newline, which the canonical signature payload cannot encode; refusing to install")
+    }
+    atom payload = entry_payload(entry.name, iv.version,
+        entry.repository, iv.commit, iv.sha256)
+    if !ed25519_verify(payload, sig_hex, key_hex) {
+        die(f"Ed25519 signature verification FAILED for '{entry.name}' {iv.version}: the index entry does not match its signature (possible tampering with the entry, the repository URL, the commit pin or the checksum); refusing to install")
+    }
+    status("Verified", f"Ed25519 signature for {entry.name} v{iv.version}")
+}
+
+// Load and validate the configured signing key. Absent at the
+// default location: present=false (publish then warns and
+// publishes unsigned, the migration path). Explicitly
+// configured but missing/malformed, or a public/private pair
+// that does not match: hard error -- never silently publish
+// unsigned when the user asked for signing. The private half
+// is read into memory only; it is never printed.
+pulse load_signing_key() -> SigningKey {
+    atom loc = signing_key_location()
+    if loc.path == "" || !io_is_file(loc.path) {
+        if loc.explicit {
+            die(f"signing key not found: {loc.path} (run `xpm keygen` to create one, or fix XPM_SIGNING_KEY / signing_key in ~/.config/xpm/config.toml; use `xpm publish --unsigned` to publish without signing deliberately)")
+        }
+        return loc
+    }
+    atom doc = toml_parse(must_read(loc.path))
+    atom algo = toml_str_or(doc, "", "algorithm", "ed25519")
+    if algo != "ed25519" {
+        die(f"signing key {loc.path}: algorithm '{algo}' is not supported (expected ed25519)")
+    }
+    atom pubk = toml_str_or(doc, "", "public_key", "")
+    atom privk = toml_str_or(doc, "", "private_key", "")
+    atom pub_hex = ed25519_key_hex(pubk)
+    if pub_hex == "" {
+        die(f"signing key {loc.path}: public_key is missing or malformed (expected 'ed25519:' followed by 64 lowercase hex characters)")
+    }
+    if !is_lower_hex(privk, 64) {
+        die(f"signing key {loc.path}: private_key is missing or malformed (expected 64 lowercase hex characters)")
+    }
+    // Prove the pair matches before signing anything real.
+    atom probe_sig = ed25519_sign("xpm-signing-key-self-test", privk)
+    if !ed25519_verify("xpm-signing-key-self-test", probe_sig, pub_hex) {
+        die(f"signing key {loc.path}: public_key does not match private_key; refusing to sign with it")
+    }
+    return spawn SigningKey { present: true, explicit: loc.explicit,
+        path: loc.path, public_key: pubk, private_hex: privk }
+}
+
 // The default Spore index: the registry git repository under
 // the xphage-lang GitHub organisation (hosting plan -- see the
 // XPM README). Always overridable; the test suite never uses
@@ -368,7 +597,9 @@ pulse index_load_entry(idir: str, name: str) -> IdxEntry {
             sha256: toml_str_or(bd, "", "sha256", ""),
             xphage_min: toml_str_or(bd, "", "xphage_min", ""),
             yanked: toml_bool_or(bd, "", "yanked", false),
-            yanked_reason: toml_str_or(bd, "", "yanked_reason", "")
+            yanked_reason: toml_str_or(bd, "", "yanked_reason", ""),
+            public_key: toml_str_or(bd, "", "public_key", ""),
+            signature: toml_str_or(bd, "", "signature", "")
         })
         bi += 1
     }
@@ -381,6 +612,8 @@ pulse index_load_entry(idir: str, name: str) -> IdxEntry {
         homepage: toml_str_or(pre, "package", "homepage", ""),
         keywords: toml_arr(pre, "package", "keywords"),
         trust_level: toml_str_or(pre, "package", "trust_level", ""),
+        pub_key: toml_str_or(pre, "package", "pub_key", ""),
+        stats_url: toml_str_or(pre, "package", "stats_url", ""),
         versions: versions
     }
 }
@@ -599,12 +832,19 @@ pulse resolve_index_dep(ctx: mut_ref Ctx, queue: mut_ref Vec<DepReq>, req: ref D
         }
     }
     // Fetch the chosen version and verify it against the index.
-    shadow ivc = spawn IdxVer { version: "", tag: "", commit: "", docs_commit: "", sha256: "", xphage_min: "", yanked: false, yanked_reason: "" }
+    shadow ivc = spawn IdxVer { version: "", tag: "", commit: "", docs_commit: "", sha256: "", xphage_min: "", yanked: false, yanked_reason: "", public_key: "", signature: "" }
     shadow vi = 0
     while vi < entry.versions.len() {
         if entry.versions.get(vi).version == chosen { ivc = entry.versions.get(vi) }
         vi += 1
     }
+    if entry.name != req.name {
+        die(f"index entry name mismatch: '{req.name}' was requested but the entry calls itself '{entry.name}'")
+    }
+    // Authenticate the entry itself before fetching anything:
+    // a tampered repository/commit/checksum fails here, not
+    // after a download.
+    verify_entry_signature(entry, ivc)
     status("Downloading", f"{req.name} v{chosen}")
     atom fr = fetch_git(entry.repository, ivc.commit, req.name)
     if ivc.commit != "" && fr.commit != ivc.commit {
@@ -795,6 +1035,30 @@ pulse lockpkg_ensure(lp: ref LockPkg, index_flag: str, man: ref PkgManifest) -> 
         atom entry = index_load_entry(idir, lp.name)
         url = entry.repository
         if url == "" { die(f"index entry for '{lp.name}' has no repository URL") }
+        // Re-fetching a locked registry package re-verifies the
+        // index signature for the locked version (a cache hit
+        // does not: the lock's commit + checksum pins are the
+        // guarantee there, and builds must work offline).
+        shadow found_ver = false
+        shadow lvi = 0
+        while lvi < entry.versions.len() {
+            atom liv = entry.versions.get(lvi)
+            if liv.version == lp.version {
+                found_ver = true
+                if liv.commit != "" && lp.commit != "" && liv.commit != lp.commit {
+                    die(f"index entry for '{lp.name}' {lp.version} pins commit {liv.commit} but xpm.lock pins {lp.commit}; refusing to fetch")
+                }
+                verify_entry_signature(entry, liv)
+            }
+            lvi += 1
+        }
+        if !found_ver {
+            atom msg2 = f"locked version {lp.name} {lp.version} is no longer in the index, so its signature cannot be re-verified; the lock's commit and checksum pins still apply"
+            if require_signatures() {
+                die(msg2 + " -- refusing because signatures are required")
+            }
+            warn(msg2)
+        }
     } else {
         die(f"unknown source in xpm.lock for '{lp.name}': {lp.source}")
     }
@@ -1499,6 +1763,72 @@ pulse cmd_lock(index_flag: str) -> void {
     beam "xpm.lock written"
 }
 
+// ---------- command: keygen ----------
+
+// Create an Ed25519 signing keypair for registry publishing.
+// The private half is written ONLY to the key file (mode 0600
+// on POSIX), is never printed, and must never be committed or
+// shared; the public half goes in the same file, in a sibling
+// .pub file, and into every registry entry this key signs.
+pulse cmd_keygen(path_arg: str, force: bool) -> void {
+    shadow path = ""
+    if path_arg != "" {
+        path = expand_home(path_arg)
+    } else {
+        atom loc = signing_key_location()
+        path = loc.path
+        if path == "" {
+            die("cannot determine a default key location (no config directory); pass an explicit path: xpm keygen <path>")
+        }
+    }
+    atom pub_path = path + ".pub"
+    if !force && (io_exists(path) || io_exists(pub_path)) {
+        die(f"refusing to overwrite existing key file(s) at {path} (pass --force to replace them; replacing a key means future releases sign with a new public_key)")
+    }
+    atom parent = dir_name(path)
+    if parent != "" { ensure_dir(parent) }
+    atom key = ed25519_generate()
+    atom public_key = "ed25519:" + key.public_hex
+    atom content = "# XPM Ed25519 signing key -- PRIVATE. Never commit, share or print this file.\n"
+        + "# The public_key below is what registry entries carry; the\n"
+        + "# private_key signs them. Back this file up somewhere safe:\n"
+        + "# losing it means future releases need a new key.\n"
+        + "algorithm = \"ed25519\"\n"
+        + "public_key = " + toml_quote(public_key) + "\n"
+        + "private_key = " + toml_quote(key.private_hex) + "\n"
+    if !is_windows() {
+        // Pre-create with a restrictive umask so the private
+        // key never exists with default (world-readable)
+        // permissions, even briefly.
+        atom pre = sh_cap("(umask 077; : > " + sh_quote(path) + ")")
+        if pre.code != 0 {
+            die(f"cannot create key file {path}: {pre.out}")
+        }
+    }
+    write_file(path, content)
+    if !is_windows() {
+        atom ch = sh_cap("chmod 600 " + sh_quote(path))
+        if ch.code != 0 {
+            probe io_delete(path) {
+                diverge Result.Ok(b) -> { }
+                diverge Result.Err(e) -> { }
+            }
+            die(f"cannot restrict permissions on {path} to 0600; key file removed rather than left exposed")
+        }
+    }
+    write_file(pub_path, public_key + "\n")
+    beam f"created Ed25519 signing key: {path}"
+    if is_windows() {
+        warn("on Windows XPM cannot set POSIX 0600 permissions; keep this file in a directory only your account can read")
+    } else {
+        beam "  private key file permissions: 0600 (owner read/write only)"
+    }
+    beam f"  public key: {public_key}"
+    beam f"  public key file: {pub_path}"
+    beam "  keep the private key file secret and backed up; never commit it."
+    beam "  `xpm publish` will now sign new registry entries with this key."
+}
+
 // ---------- command: publish ----------
 
 // The raw body lines of a [section] in a TOML text ("" if the
@@ -1548,7 +1878,7 @@ pulse sort_idxvers_desc(v: ref Vec<IdxVer>) -> Vec<IdxVer> {
     return out
 }
 
-pulse cmd_publish(index_flag: str, backend: str) -> void {
+pulse cmd_publish(index_flag: str, backend: str, unsigned: bool) -> void {
     atom root = find_root()
     atom man = manifest_load(root)
     if man.name == "" { die("refusing to publish: xpm.toml has no [package] name") }
@@ -1607,12 +1937,16 @@ pulse cmd_publish(index_flag: str, backend: str) -> void {
     shadow prev_homepage = ""
     shadow prev_publisher = ""
     shadow prev_trust = ""
+    shadow prev_pub_key = ""
+    shadow prev_stats_url = ""
     shadow prev_keywords: Vec<str> = spawn Vec<str> { }
     if io_is_file(entry_file) {
         atom existing = index_load_entry(idir, man.name)
         prev_homepage = existing.homepage
         prev_publisher = existing.publisher
         prev_trust = existing.trust_level
+        prev_pub_key = existing.pub_key
+        prev_stats_url = existing.stats_url
         prev_keywords = existing.keywords
         shadow vi = 0
         while vi < existing.versions.len() {
@@ -1637,9 +1971,46 @@ pulse cmd_publish(index_flag: str, backend: str) -> void {
     }
     shadow xmin = man.xphage_min
     if xmin == "" { xmin = "0.1.0" }
+    // Sign the canonical entry payload (see entry_payload).
+    // With a key: the new version carries public_key +
+    // signature. Without one (and no explicit key configured):
+    // publish unsigned with a clear warning -- the migration
+    // path for existing publishers. --unsigned makes that
+    // choice explicit and skips the warning.
+    shadow new_public_key = ""
+    shadow new_signature = ""
+    if unsigned {
+        warn("publishing UNSIGNED (--unsigned): consumers who require signatures will refuse this version")
+    } else {
+        atom skey = load_signing_key()
+        if skey.present {
+            if !payload_field_ok(man.name) || !payload_field_ok(man.version)
+                || !payload_field_ok(repo) || !payload_field_ok(commit)
+                || !payload_field_ok(sha) {
+                die("refusing to publish: a field that the signature payload covers contains a newline")
+            }
+            atom payload = entry_payload(man.name, man.version, repo, commit, sha)
+            new_public_key = skey.public_key
+            new_signature = "ed25519:" + ed25519_sign(payload, skey.private_hex)
+            // Key-rotation notice: signing with a different key
+            // than a previous signed version is legitimate, but
+            // never silent.
+            shadow pvi = 0
+            while pvi < versions.len() {
+                atom pv = versions.get(pvi)
+                if pv.public_key != "" && pv.public_key != new_public_key {
+                    warn(f"signing {man.name} {man.version} with a different public_key than {pv.version} used (key rotation); consumers will see the new key in the entry")
+                }
+                pvi += 1
+            }
+        } else {
+            warn(f"publishing UNSIGNED: no signing key found at {skey.path}. Run `xpm keygen` once to create one; signed entries let consumers authenticate the publisher, and consumers who require signatures will refuse unsigned versions")
+        }
+    }
     versions.push(spawn IdxVer {
         version: man.version, tag: tag, commit: commit, docs_commit: "", sha256: sha,
-        xphage_min: xmin, yanked: false, yanked_reason: ""
+        xphage_min: xmin, yanked: false, yanked_reason: "",
+        public_key: new_public_key, signature: new_signature
     })
     atom sorted = sort_idxvers_desc(versions)
     shadow publisher = man.publisher
@@ -1671,6 +2042,15 @@ pulse cmd_publish(index_flag: str, backend: str) -> void {
         text = text + "homepage = " + toml_quote(homepage) + "\n"
     }
     text = text + "trust_level = " + toml_quote(trust) + "\n"
+    if prev_pub_key != "" {
+        // Legacy package-level key (spec-reserved): preserved
+        // verbatim; new signatures carry their own per-version
+        // public_key instead.
+        text = text + "pub_key = " + toml_quote(prev_pub_key) + "\n"
+    }
+    if prev_stats_url != "" {
+        text = text + "stats_url = " + toml_quote(prev_stats_url) + "\n"
+    }
     atom docs = raw_section(must_read(manifest_path(root)), "docs")
     if docs != "" {
         text = text + "\n[docs]\n" + docs
@@ -1698,6 +2078,12 @@ pulse cmd_publish(index_flag: str, backend: str) -> void {
         if v.yanked_reason != "" {
             text = text + "yanked_reason = " + toml_quote(v.yanked_reason) + "\n"
         }
+        if v.public_key != "" {
+            text = text + "public_key = " + toml_quote(v.public_key) + "\n"
+        }
+        if v.signature != "" {
+            text = text + "signature = " + toml_quote(v.signature) + "\n"
+        }
         wi += 1
     }
     write_file(entry_file, text)
@@ -1707,6 +2093,11 @@ pulse cmd_publish(index_flag: str, backend: str) -> void {
     beam f"published {man.name} {man.version} to {entry_file}"
     beam f"  commit {commit}"
     beam f"  sha256 {sha}"
+    if new_signature != "" {
+        beam f"  signed: Ed25519 {new_public_key}"
+    } else {
+        beam "  signed: no (unsigned entry)"
+    }
     if git_is_repo(idir) {
         beam "  the index change is staged in the index working copy; commit (and push / open a PR) to share it"
     }
@@ -1731,17 +2122,24 @@ pulse usage_text() -> str {
     t = t + "  remove <name>          remove a dependency\n"
     t = t + "  list                   list locked dependencies\n"
     t = t + "  lock                   resolve dependencies and write xpm.lock\n"
-    t = t + "  publish                publish the package to the configured index\n"
+    t = t + "  publish [--unsigned]   publish (signed, when a signing key exists)\n"
+    t = t + "  keygen [path] [--force]  create an Ed25519 signing key (0600, private)\n"
     t = t + "  version                print the xpm version\n"
     t = t + "  help                   this text\n\n"
     t = t + "Global options:\n"
     t = t + "  --backend=<name>       compiler backend (transpiler|llvm|xil)\n"
     t = t + "  --index=<location>     Spore index: local dir, file:// path or git URL\n"
     t = t + "  --compiler=<path>      path to the xphage compiler binary\n"
-    t = t + "  --tag=<tag>            (add) git tag to pin\n\n"
+    t = t + "  --tag=<tag>            (add) git tag to pin\n"
+    t = t + "  --signing-key=<path>   Ed25519 signing key file for publish\n"
+    t = t + "  --require-signatures   refuse unsigned registry entries\n\n"
     t = t + "Environment: XPHAGE_HOME (compiler tree), XPM_XPHAGE (compiler\n"
     t = t + "binary), XPM_INDEX (index location), XPM_CACHE_DIR (cache root),\n"
-    t = t + "XPM_QUIET=1 (silence Fetching/Downloading/Compiling progress lines).\n"
+    t = t + "XPM_QUIET=1 (silence progress lines), XPM_SIGNING_KEY (key file),\n"
+    t = t + "XPM_REQUIRE_SIGNATURES=1 (refuse unsigned registry entries).\n"
+    t = t + "User config ~/.config/xpm/config.toml: index, signing_key,\n"
+    t = t + "require_signatures. Default key: ~/.config/xpm/signing.key\n"
+    t = t + "(create it with `xpm keygen`; never commit the private key).\n"
     t = t + "Default index: https://github.com/xphage-lang/Spore\n"
     return t
 }
@@ -1765,6 +2163,8 @@ pulse main() {
     shadow index_flag = ""
     shadow tag = ""
     shadow lib = false
+    shadow force = false
+    shadow unsigned = false
     atom positional: Vec<str> = spawn Vec<str> { }
     atom prog_args: Vec<str> = spawn Vec<str> { }
     shadow dashdash = false
@@ -1786,6 +2186,14 @@ pulse main() {
             tag = str_slice_from(a, 6)
         } elif a == "--lib" {
             lib = true
+        } elif a == "--force" {
+            force = true
+        } elif a == "--unsigned" {
+            unsigned = true
+        } elif a == "--require-signatures" {
+            os_env_set("XPM_REQUIRE_SIGNATURES", "1")
+        } elif str_starts_with(a, "--signing-key=") {
+            os_env_set("XPM_SIGNING_KEY", str_slice_from(a, 14))
         } else {
             positional.push(a)
         }
@@ -1814,7 +2222,12 @@ pulse main() {
     } elif cmd == "lock" {
         cmd_lock(index_flag)
     } elif cmd == "publish" {
-        cmd_publish(index_flag, backend)
+        cmd_publish(index_flag, backend, unsigned)
+    } elif cmd == "keygen" {
+        shadow key_path = ""
+        if positional.len() > 0 { key_path = positional.get(0) }
+        if positional.len() > 1 { die("usage: xpm keygen [path] [--force]") }
+        cmd_keygen(key_path, force)
     } else {
         eprintln(f"xpm: unknown command '{cmd}'")
         beam usage_text()
