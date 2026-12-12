@@ -361,9 +361,11 @@ pulse remove_link(link: str) -> int {
 
 // ---- SHA-256 (pure XPhage) ----------------------------------
 //
-// The stdlib `crypt` module is still a declared-only stub, so
 // XPM carries its own SHA-256 (FIPS 180-4) over u64 words
-// masked to 32 bits. This is what makes the tree checksum
+// masked to 32 bits, rather than using the stdlib `crypt`
+// module, so the tree checksum works even on a machine with
+// no OpenSSL for crypt to load. (Ed25519 signing/verification
+// in main.xp does use crypt/OpenSSL -- never hand-rolled.) This is what makes the tree checksum
 // below work identically on every platform with no external
 // find/sort/sha256sum pipeline. Input is a str used as a byte
 // carrier (io_read_bytes is length-aware and NUL-safe), read
