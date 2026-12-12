@@ -1,5 +1,5 @@
 // ============================================================
-// XPM -- the XPhage package manager (v0.1.3).
+// XPM -- the XPhage package manager (v0.1.4).
 //
 // Written in XPhage itself (dogfooding): file/process work is
 // all the stdlib io/os modules, driven through util.xh; TOML is
@@ -290,9 +290,11 @@ pulse cache_dir() -> str {
 // ---- user config + signing --------------------------------
 // ~/.config/xpm/config.toml (os_config_dir()/xpm/config.toml).
 // Recognised keys (root or [registry]): index (above),
-// signing_key (path to the Ed25519 key file), and
-// require_signatures (bool). Environment overrides:
-// XPM_SIGNING_KEY, XPM_REQUIRE_SIGNATURES=1/0.
+// signing_key (path to the Ed25519 key file),
+// require_signatures (bool), and stats (bool, download
+// counting opt-out). Environment overrides:
+// XPM_SIGNING_KEY, XPM_REQUIRE_SIGNATURES=1/0,
+// XPM_NO_STATS=1, DO_NOT_TRACK=1, XPM_STATS_URL.
 
 pulse user_config_path() -> str {
     shadow cfg_dir = env_or("XDG_CONFIG_HOME", "")
@@ -332,6 +334,143 @@ pulse require_signatures() -> bool {
     if e == "1" || e == "true" || e == "yes" { return true }
     if e == "0" || e == "false" || e == "no" { return false }
     return config_bool("require_signatures")
+}
+
+// Like config_bool, but distinguishes "key absent" (fallback)
+// from an explicit `key = false` -- needed for opt-out keys
+// whose default is on, such as `stats`.
+pulse config_bool_or(key: str, fallback: bool) -> bool {
+    atom cf = user_config_path()
+    if cf == "" || !io_is_file(cf) { return fallback }
+    atom doc = toml_parse(must_read(cf))
+    shadow found = false
+    shadow value = fallback
+    probe toml_raw(doc, "", key) {
+        diverge Option.Some(v) -> { found = true; value = v == "true" }
+        diverge Option.None -> { }
+    }
+    if found { return value }
+    probe toml_raw(doc, "registry", key) {
+        diverge Option.Some(v) -> { found = true; value = v == "true" }
+        diverge Option.None -> { }
+    }
+    if found { return value }
+    return fallback
+}
+
+// ---- anonymous download statistics --------------------------
+// After a registry package is actually downloaded and verified
+// (checksum, and signature when signed), XPM sends one
+// anonymous ping so the Spore site can show real-time install
+// counts: exactly {package, version, event_id}, nothing else.
+// event_id is a fresh single-use value per download whose only
+// job is de-duplicating the one allowed retry; it is not
+// derived from the user, machine, or project, and nothing
+// persistent is sent or stored. The ping is fire-and-forget:
+// a short timeout, at most one retry with the same event_id,
+// and every failure (offline, no curl, endpoint down, non-2xx)
+// is silently ignored -- it must never fail or noticeably
+// slow an install. Cache hits and path/git-direct
+// dependencies are not counted; publish/search never ping.
+//
+// Opt out before any request is made: XPM_NO_STATS=1,
+// DO_NOT_TRACK=1, `stats = false` in the user config, or
+// XPM_STATS_URL set to an empty string. XPM_STATS_URL points
+// the ping at a self-hosted copy of the stats Worker (base
+// URL; "/v1/download" is appended unless already present).
+
+// The built-in stats endpoint: the official Spore stats
+// Worker. XPM_STATS_URL overrides it (empty disables
+// counting entirely).
+pulse default_stats_url() -> str {
+    return "https://xphage.pages.dev"
+}
+
+pulse stats_truthy(v: str) -> bool {
+    return v == "1" || v == "true" || v == "TRUE"
+        || v == "yes" || v == "YES" || v == "on" || v == "ON"
+}
+
+pulse stats_opted_out() -> bool {
+    shadow out = false
+    probe os_env_get("XPM_NO_STATS") {
+        diverge Option.Some(v) -> { if stats_truthy(v) { out = true } }
+        diverge Option.None -> { }
+    }
+    if out { return true }
+    probe os_env_get("DO_NOT_TRACK") {
+        diverge Option.Some(v) -> {
+            if v != "" && v != "0" && v != "false" && v != "FALSE"
+                && v != "no" && v != "NO" { out = true }
+        }
+        diverge Option.None -> { }
+    }
+    if out { return true }
+    return !config_bool_or("stats", true)
+}
+
+// The full ping URL, or "" when counting is disabled. A
+// present-but-empty XPM_STATS_URL disables counting even when
+// a default endpoint exists, so presence is checked directly
+// (env_or cannot tell empty from unset).
+pulse stats_endpoint() -> str {
+    shadow base = default_stats_url()
+    probe os_env_get("XPM_STATS_URL") {
+        diverge Option.Some(v) -> { base = v }
+        diverge Option.None -> { }
+    }
+    while str_ends_with(base, "/") {
+        base = str_slice_to(base, base.len() - 1)
+    }
+    if base == "" { return "" }
+    if !str_starts_with(base, "http://")
+        && !str_starts_with(base, "https://") { return "" }
+    if str_ends_with(base, "/v1/download") { return base }
+    return base + "/v1/download"
+}
+
+pulse json_escape(s: str) -> str {
+    atom a = str_replace(s, "\\", "\\\\")
+    return str_replace(a, "\"", "\\\"")
+}
+
+// A fresh UUID-shaped single-use id. Deliberately not
+// crypt_uuid(): that panics when OpenSSL is unavailable, and
+// a statistics ping must never break an install that would
+// otherwise succeed. Nanosecond time + pid, hashed with the
+// pure-XPhage SHA-256, is ample entropy for retry
+// de-duplication (the id is not a credential), and the hash
+// means neither value is recoverable from what is sent.
+pulse stats_event_id(name: str, version: str) -> str {
+    atom h = sha256_hex(f"xpm-stats-v1|{os_time_ns()}|{os_pid()}|{name}|{version}")
+    return h.slice(0, 8) + "-" + h.slice(8, 12) + "-4"
+        + h.slice(13, 16) + "-a" + h.slice(17, 20) + "-"
+        + h.slice(20, 32)
+}
+
+pulse stats_ping(name: str, version: str) -> void {
+    if stats_opted_out() { return }
+    atom endpoint = stats_endpoint()
+    if endpoint == "" { return }
+    atom payload = "{\"package\":\"" + json_escape(name)
+        + "\",\"version\":\"" + json_escape(version)
+        + "\",\"event_id\":\"" + stats_event_id(name, version) + "\"}"
+    // curl is the transport: verified HTTPS and an enforced
+    // timeout on every platform XPM ships for (Windows 10+,
+    // macOS, and Linux distributions carry it; where it is
+    // absent the ping simply does not happen). The empty
+    // User-Agent header keeps even that out of the request.
+    atom cmd = "curl -s -f --max-time 2 -X POST"
+        + " -H " + sh_quote("Content-Type: application/json")
+        + " -H " + sh_quote("User-Agent:")
+        + " --data " + sh_quote(payload)
+        + " " + sh_quote(endpoint)
+    atom r = sh_cap(cmd)
+    if r.code != 0 {
+        // At most one retry, same payload and event_id, so a
+        // retry can never double-count. Result ignored.
+        sh_cap(cmd)
+    }
 }
 
 pulse expand_home(p: str) -> str {
@@ -865,6 +1004,15 @@ pulse resolve_index_dep(ctx: mut_ref Ctx, queue: mut_ref Vec<DepReq>, req: ref D
     // a tampered repository/commit/checksum fails here, not
     // after a download.
     verify_entry_signature(entry, ivc)
+    // A checkout of the pinned commit already in the cache is
+    // a cache hit: it is still re-verified below, but it is
+    // not a new download and must not be counted again.
+    shadow was_cached = false
+    if ivc.commit != "" {
+        atom cached_dir = path_join(path_join(cache_dir(), "pkg"),
+            req.name + "@" + ivc.commit)
+        if io_is_dir(cached_dir) { was_cached = true }
+    }
     status("Downloading", f"{req.name} v{chosen}")
     atom fr = fetch_git(entry.repository, ivc.commit, req.name)
     if ivc.commit != "" && fr.commit != ivc.commit {
@@ -881,6 +1029,9 @@ pulse resolve_index_dep(ctx: mut_ref Ctx, queue: mut_ref Vec<DepReq>, req: ref D
     if man.version != chosen {
         warn(f"package '{req.name}': manifest version {man.version} differs from index version {chosen}; using the index version")
     }
+    // Downloaded and verified (signature above, checksum
+    // here): count it, unless it was already cached.
+    if !was_cached { stats_ping(req.name, chosen) }
     ctx.selected.set(req.name, spawn Resolved {
         name: req.name, version: chosen, source: "registry+" + ctx.index_raw,
         commit: fr.commit, sha256: sha, dir: fr.dir
@@ -1047,9 +1198,11 @@ pulse lockpkg_ensure(lp: ref LockPkg, index_flag: str, man: ref PkgManifest) -> 
         }
     }
     shadow url = ""
+    shadow from_registry = false
     if str_starts_with(lp.source, "git+") {
         url = str_slice_from(lp.source, 4)
     } elif str_starts_with(lp.source, "registry+") {
+        from_registry = true
         atom raw = index_loc_raw(index_flag, man)
         atom idir = index_dir(raw)
         atom entry = index_load_entry(idir, lp.name)
@@ -1089,6 +1242,11 @@ pulse lockpkg_ensure(lp: ref LockPkg, index_flag: str, man: ref PkgManifest) -> 
     if lp.sha256 != "" && sha != lp.sha256 {
         die(f"checksum mismatch for '{lp.name}': xpm.lock records {lp.sha256}, fetched tree hashes to {sha}")
     }
+    // A locked registry package re-fetched into an empty
+    // cache is a real download (the cache-hit path returned
+    // above); git-direct packages are not registry installs
+    // and are never counted.
+    if from_registry { stats_ping(lp.name, lp.version) }
     return spawn Resolved {
         name: lp.name, version: lp.version, source: lp.source,
         commit: lp.commit, sha256: sha, dir: fr.dir
@@ -2130,7 +2288,7 @@ pulse cmd_publish(index_flag: str, backend: str, unsigned: bool) -> void {
 // ---------- main ----------
 
 pulse usage_text() -> str {
-    shadow t = "xpm 0.1.3 -- the XPhage package manager\n\n"
+    shadow t = "xpm 0.1.4 -- the XPhage package manager\n\n"
     t = t + "Usage: xpm <command> [options]\n\n"
     t = t + "Commands:\n"
     t = t + "  new <name> [--lib]     create a new project (or library package)\n"
@@ -2160,9 +2318,11 @@ pulse usage_text() -> str {
     t = t + "Environment: XPHAGE_HOME (compiler tree), XPM_XPHAGE (compiler\n"
     t = t + "binary), XPM_INDEX (index location), XPM_CACHE_DIR (cache root),\n"
     t = t + "XPM_QUIET=1 (silence progress lines), XPM_SIGNING_KEY (key file),\n"
-    t = t + "XPM_REQUIRE_SIGNATURES=1 (refuse unsigned registry entries).\n"
+    t = t + "XPM_REQUIRE_SIGNATURES=1 (refuse unsigned registry entries),\n"
+    t = t + "XPM_NO_STATS=1 / DO_NOT_TRACK=1 (no anonymous download ping),\n"
+    t = t + "XPM_STATS_URL (stats endpoint; empty disables counting).\n"
     t = t + "User config ~/.config/xpm/config.toml: index, signing_key,\n"
-    t = t + "require_signatures. Default key: ~/.config/xpm/signing.key\n"
+    t = t + "require_signatures, stats. Default key: ~/.config/xpm/signing.key\n"
     t = t + "(create it with `xpm keygen`; never commit the private key).\n"
     t = t + "Default index: https://github.com/xphage-lang/Spore\n"
     return t
@@ -2176,7 +2336,7 @@ pulse main() {
     }
     atom cmd = args.get(1)
     if cmd == "version" || cmd == "--version" {
-        beam "xpm 0.1.3"
+        beam "xpm 0.1.4"
         os_exit(0)
     }
     if cmd == "help" || cmd == "--help" || cmd == "-h" {
