@@ -23,6 +23,14 @@ of the release notes, not an afterthought.
 
 ## [Unreleased]
 
+### Fixed
+
+- Recognise the `task`, `csv` and `gfx` standard-library modules
+  when resolving `~link` dependencies, so packages using the
+  current `net` module (which links `task`) compile and publish
+  with XPhage 0.1.1.
+
+
 ## [0.1.2] - 2026-12-12
 
 ### Added

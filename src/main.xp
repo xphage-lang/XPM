@@ -1,5 +1,5 @@
 // ============================================================
-// XPM -- the XPhage package manager (v0.1.2).
+// XPM -- the XPhage package manager (v0.1.3).
 //
 // Written in XPhage itself (dogfooding): file/process work is
 // all the stdlib io/os modules, driven through util.xh; TOML is
@@ -1265,7 +1265,8 @@ pulse is_stdlib_name(name: str) -> bool {
     return name == "core" || name == "io" || name == "math"
         || name == "string" || name == "collections" || name == "net"
         || name == "os" || name == "crypt" || name == "ai"
-        || name == "solver" || name == "json"
+        || name == "solver" || name == "json" || name == "task"
+        || name == "csv" || name == "gfx"
 }
 
 // All `~link "name"` targets in a source file, in order.
@@ -2129,7 +2130,7 @@ pulse cmd_publish(index_flag: str, backend: str, unsigned: bool) -> void {
 // ---------- main ----------
 
 pulse usage_text() -> str {
-    shadow t = "xpm 0.1.2 -- the XPhage package manager\n\n"
+    shadow t = "xpm 0.1.3 -- the XPhage package manager\n\n"
     t = t + "Usage: xpm <command> [options]\n\n"
     t = t + "Commands:\n"
     t = t + "  new <name> [--lib]     create a new project (or library package)\n"
@@ -2175,7 +2176,7 @@ pulse main() {
     }
     atom cmd = args.get(1)
     if cmd == "version" || cmd == "--version" {
-        beam "xpm 0.1.2"
+        beam "xpm 0.1.3"
         os_exit(0)
     }
     if cmd == "help" || cmd == "--help" || cmd == "-h" {
