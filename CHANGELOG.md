@@ -23,6 +23,10 @@ of the release notes, not an afterthought.
 
 ## [Unreleased]
 
+### Added
+
+- Consumer-side revocation enforcement: installs signed by a key in the registry `security/revocations.json` are refused; advisory presence warns.
+
 ### Changed
 
 - The README and repository description now link to The XPM Book, the
