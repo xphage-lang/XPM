@@ -94,6 +94,7 @@ forge IdxEntry {
     trust_level: str
     pub_key: str
     stats_url: str
+    index_dir: str
     versions: Vec<IdxVer>
 }
 
@@ -667,6 +668,20 @@ pulse verify_entry_signature(entry: ref IdxEntry, iv: ref IdxVer) -> void {
     if !ed25519_verify(payload, sig_hex, key_hex) {
         die(f"Ed25519 signature verification FAILED for '{entry.name}' {iv.version}: the index entry does not match its signature (possible tampering with the entry, the repository URL, the commit pin or the checksum); refusing to install")
     }
+    // Revocation: a revoked key is refused even if the
+    // signature itself verifies (compromised-key defence).
+    atom rev_file = path_join(path_join(entry.index_dir, "security"), "revocations.json")
+    if entry.index_dir != "" && io_is_file(rev_file) {
+        if str_contains(must_read(rev_file), key) {
+            die(f"signing key for '{entry.name}' {iv.version} is REVOKED in the registry revocation list; refusing to install")
+        }
+    }
+    atom adv_file = path_join(path_join(entry.index_dir, "security"), "advisories.json")
+    if entry.index_dir != "" && io_is_file(adv_file) {
+        if str_contains(must_read(adv_file), "\"" + entry.name + "\"") {
+            warn(f"security advisories exist for '{entry.name}'; check the registry advisory database before use")
+        }
+    }
     status("Verified", f"Ed25519 signature for {entry.name} v{iv.version}")
 }
 
@@ -832,6 +847,7 @@ pulse index_load_entry(idir: str, name: str) -> IdxEntry {
         trust_level: toml_str_or(pre, "package", "trust_level", ""),
         pub_key: toml_str_or(pre, "package", "pub_key", ""),
         stats_url: toml_str_or(pre, "package", "stats_url", ""),
+        index_dir: idir,
         versions: versions
     }
 }
