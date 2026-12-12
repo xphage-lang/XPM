@@ -114,12 +114,14 @@ xpm add <spec>             # add a dependency (forms below)
 xpm remove <name>          # remove a dependency
 xpm list                   # list locked dependencies
 xpm lock                   # resolve and (re)write xpm.lock
-xpm publish                # publish to the configured Spore index
+xpm publish [--unsigned]   # publish (signed, when a signing key exists)
+xpm keygen [path]          # create an Ed25519 signing key (private, 0600)
 xpm version | help
 ```
 
 Global options: `--backend=transpiler|llvm|xil`, `--index=<location>`,
-`--compiler=<path>`, `--tag=<tag>` (with `add`).
+`--compiler=<path>`, `--tag=<tag>` (with `add`),
+`--signing-key=<path>`, `--require-signatures`.
 
 `xpm add` accepts:
 
@@ -223,8 +225,8 @@ yanked      = false
 ```
 
 A `[docs]` section from the publisher's manifest is carried into the entry
-unchanged. `pub_key`/`signature` fields from the spec are **absent** in
-v0.1.0 (see *Signatures* under Limitations).
+unchanged. A signed version additionally carries `public_key` and
+`signature` (see *Signing* below); unsigned legacy entries have neither.
 
 ### Index location
 
@@ -290,8 +292,8 @@ sha256  = "6d2fc7eb3817a890e4434593368a69fb57231edd8142f66c32b8ca4a8d6504d1"
 
 `source` is `registry+<index-location>`, `git+<url>`, or `path+<dir>` (the
 spec's single `registry` field cannot express git-direct dependencies, so
-XPM generalises it — documented deviation). The spec's `signature` field
-is omitted while signing is unimplemented.
+XPM generalises it — documented deviation). Signatures live in the registry entry, not the lockfile: the lock's
+commit + checksum pins are what a signature binds.
 
 ### Resolution: Minimal Version Selection
 
@@ -305,10 +307,10 @@ commit resolved at lock time. Yanked index versions are never selected.
 
 ### Tree checksum (the `sha256` values)
 
-The stdlib `crypt` module is a declared-only stub — XPhage has no working
-SHA-256 yet — so the digest is computed with the system `sha256sum(1)`
-(the same category of external tool as `git(1)`, which XPM also drives).
-The *algorithm* is XPM's and is stable — "tree checksum v1":
+The digest is computed by XPM's own pure-XPhage SHA-256 (so checksums
+work even where OpenSSL is absent; Ed25519 signing below is the part
+that uses `crypt`/OpenSSL). The *algorithm* is XPM's and is stable —
+"tree checksum v1", defined by the pipeline it originally used:
 
 ```sh
 cd <dir>
@@ -316,7 +318,8 @@ find . -type f ! -path './.git/*' ! -path './target/*' ! -name 'xpm.lock' -print
   | LC_ALL=C sort -z | xargs -0 -r sha256sum | sha256sum
 ```
 
-i.e. SHA-256 of the sorted per-file `sha256sum` listing. Publish and
+i.e. SHA-256 of the sorted per-file `sha256sum` listing, computed
+byte-identically without the external tools. Publish and
 add-from-index both compute it this way; a mismatch is a hard error.
 
 ## Publishing
@@ -335,6 +338,56 @@ is a git working copy.
 the hosted registry. That needs hosting-platform automation that does not
 exist yet, so v0.1.0 writes into a local index working copy (which may be
 the cached clone of the default index) and leaves commit/push/PR to you.
+
+## Signing (Ed25519)
+
+Registry entries can be signed so consumers authenticate the
+publisher, not just the checksum. All cryptography is OpenSSL's,
+via the stdlib `crypt` module — never hand-rolled.
+
+**Publishers** — one-time setup, then publish as usual:
+
+```sh
+xpm keygen     # writes ~/.config/xpm/signing.key (0600) + signing.key.pub
+xpm publish    # the new version is signed automatically
+```
+
+The private key file is a secret: XPM never prints it, and you must
+never commit or share it. Back it up; losing it means future
+releases sign with a new key. Each signed version records
+`public_key = "ed25519:<hex>"` and `signature = "ed25519:<hex>"`,
+signing the canonical payload (version 1):
+
+```text
+spore-entry-v1
+name=<name>
+version=<version>
+repository=<repository URL>
+commit=<pinned commit>
+sha256=<tree checksum>
+```
+
+`public_key` is per version, so key rotation never invalidates
+older releases; XPM warns when a publish signs with a different
+key than a previous version. Key location: `--signing-key=<path>`
+> `$XPM_SIGNING_KEY` > `signing_key` in `~/.config/xpm/config.toml`
+> the default above. An explicitly configured key that is missing
+or malformed fails the publish — XPM never silently publishes
+unsigned when you asked for signing. With no key at the default
+location, publish warns and publishes unsigned (the migration
+path); `--unsigned` makes that choice explicit.
+
+**Consumers** — `xpm add` and resolution verify the chosen
+version's signature *before downloading*: valid prints
+`Verified Ed25519 signature for <name> v<version>`; invalid,
+malformed or incomplete is a hard error with no override.
+Unsigned legacy entries warn clearly (commit pin + checksum are
+still verified) — or are refused outright with
+`require_signatures = true` in `~/.config/xpm/config.toml`,
+`XPM_REQUIRE_SIGNATURES=1`, or `--require-signatures`. The Spore
+validator gate verifies signatures cryptographically too, so a
+tampered entry cannot merge into the registry. Full guide:
+`guides/signing-releases.md` in the Spore repository.
 
 ## Implementation notes
 
@@ -355,11 +408,14 @@ the cached clone of the default index) and leaves commit/push/PR to you.
 
 ## Limitations (v0.1.1, honestly)
 
-- **No signatures.** The spec's Ed25519 signing is not implemented: the
-  stdlib has no working cryptography (`crypt` is a stub), and inventing
-  crypto was explicitly out of bounds. Checksums are mandatory and
-  verified; `pub_key`/`signature` fields are simply absent. This is the
-  first thing to add once `crypt` is real.
+- **Signing needs OpenSSL at runtime** (via `crypt`, like TLS):
+  on a machine with no OpenSSL 3/4, `keygen`/signed publish fail
+  loud and signed entries cannot verify (install refuses them
+  rather than skipping verification). Checksums work everywhere.
+  On Windows, XPM cannot set POSIX `0600` on the key file — keep
+  it in a directory only your account can read. A signature
+  authenticates the key, not a person's identity; trust comes
+  from key continuity, `trust_level` and maintainer review.
 - **Not yet implemented commands** (spec §13 lists the full surface):
   `update`, `search`, `test`, `clean`, `verify`, `audit`, `yank`, `tree`,
   `vendor`, `doctor`, `registry add`, workspaces, feature flags.
