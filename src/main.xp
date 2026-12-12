@@ -160,6 +160,65 @@ pulse valid_pkg_name(name: str) -> bool {
     return true
 }
 
+// Publisher identity is a profile or organisation USERNAME
+// only (the git-host account name, e.g. "cybernahid-dev" or
+// "AeonCoreX-Lab"), never a personal or organisation display
+// name. The Spore registry validator enforces the same rule;
+// checking here fails the publish before a PR is opened.
+pulse valid_publisher_username(name: str) -> bool {
+    if name == "" || name.len() > 64 { return false }
+    shadow i = 0
+    shadow prev_sep = false
+    while i < name.len() {
+        atom ch = name.slice(i, i + 1)
+        shadow alnum = false
+        if ch >= "a" && ch <= "z" { alnum = true }
+        if ch >= "A" && ch <= "Z" { alnum = true }
+        if ch >= "0" && ch <= "9" { alnum = true }
+        if alnum {
+            prev_sep = false
+        } elif ch == "-" || ch == "_" || ch == "." {
+            if i == 0 || i == name.len() - 1 || prev_sep { return false }
+            prev_sep = true
+        } else {
+            return false
+        }
+        i += 1
+    }
+    return true
+}
+
+// The owner (profile/organisation username) named by a
+// declared repository URL: the first path segment of a
+// host-based URL (https://host/<owner>/<repo>, ssh/scp-style
+// git@host:<owner>/<repo>). "" for file:// URLs and local
+// paths, which name no host account to verify against.
+pulse repo_owner(repo: str) -> str {
+    atom u = str_trim(repo)
+    if u == "" || str_starts_with(u, "/") { return "" }
+    shadow path = ""
+    atom sep = str_find(u, "://")
+    if sep > 0 {
+        if str_slice_to(u, sep) == "file" { return "" }
+        atom rest = str_slice_from(u, sep + 3)
+        atom slash = str_find(rest, "/")
+        if slash < 0 { return "" }
+        path = str_slice_from(rest, slash + 1)
+    } else {
+        atom at = str_find(u, "@")
+        atom colon = str_find(u, ":")
+        if at > 0 && colon > at {
+            path = str_slice_from(u, colon + 1)
+        } else {
+            return ""
+        }
+    }
+    while str_starts_with(path, "/") { path = str_slice_from(path, 1) }
+    atom parts = str_split(path, "/")
+    if parts.len() < 2 { return "" }
+    return parts.get(0)
+}
+
 // ---------- manifest ----------
 
 pulse manifest_path(dir: str) -> str {
@@ -1663,6 +1722,7 @@ pulse cmd_new(name: str, lib: bool) -> void {
     man = man + "license = \"MIT\"\n"
     man = man + "keywords = []\n"
     man = man + "# homepage = \"https://example.com\"\n"
+    man = man + "# publisher = \"your-username\"  # profile/organisation username on your git host (required to publish; display names are rejected)\n"
     man = man + "# xphage_min = \"0.1.0\"\n"
     man = man + "edition = \"2025\"\n"
     man = man + "\n[dependencies]\n"
@@ -2067,6 +2127,13 @@ pulse cmd_publish(index_flag: str, backend: str, unsigned: bool) -> void {
     if !valid_pkg_name(man.name) { die(f"refusing to publish: invalid package name '{man.name}'") }
     if man.description == "" { die("refusing to publish: [package].description is empty") }
     if man.license == "" { die("refusing to publish: [package].license is empty") }
+    if man.publisher != "" && man.repository != "" && repo_owner(man.repository) != ""
+        && str_lower(repo_owner(man.repository)) != str_lower(man.publisher) {
+        die("refusing to publish: [package].publisher '" + man.publisher + "' does not match the repository owner '" + repo_owner(man.repository) + "' in repository '" + man.repository + "' (publisher must be the profile or organisation username that owns the declared repository)")
+    }
+    if man.publisher != "" && !valid_publisher_username(man.publisher) {
+        die("refusing to publish: [package].publisher '" + man.publisher + "' must be your profile or organisation username (letters, digits, '-', '_' or '.'; no spaces), not a personal or organisation display name (set publisher in xpm.toml to your git-host username)")
+    }
     if !git_is_repo(root) { die("refusing to publish: not a git repository (an index entry must pin an exact commit)") }
     // Resolve first: this may create/update xpm.lock, which the
     // dirty check below then requires to be committed.
@@ -2198,6 +2265,15 @@ pulse cmd_publish(index_flag: str, backend: str, unsigned: bool) -> void {
     shadow publisher = man.publisher
     if publisher == "" && man.authors.len() > 0 { publisher = man.authors.get(0) }
     if publisher == "" { publisher = prev_publisher }
+    if publisher == "" {
+        die("refusing to publish: no publisher username (set [package].publisher in xpm.toml to your profile or organisation username on your git host, e.g. publisher = \"cybernahid-dev\")")
+    }
+    if repo_owner(repo) != "" && str_lower(repo_owner(repo)) != str_lower(publisher) {
+        die("refusing to publish: publisher '" + publisher + "' does not match the repository owner '" + repo_owner(repo) + "' in repository '" + repo + "' (publisher must be the profile or organisation username that owns the declared repository)")
+    }
+    if !valid_publisher_username(publisher) {
+        die("refusing to publish: publisher '" + publisher + "' must be your profile or organisation username (letters, digits, '-', '_' or '.'; no spaces), not a personal or organisation display name (set [package].publisher in xpm.toml to your git-host username; authors[0] is only used when it is itself a username)")
+    }
     shadow keywords: Vec<str> = man.keywords
     if keywords.len() == 0 { keywords = prev_keywords }
     shadow homepage = man.homepage
