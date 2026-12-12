@@ -23,6 +23,8 @@ of the release notes, not an afterthought.
 
 ## [Unreleased]
 
+## [0.1.3] - 2026-12-12
+
 ### Fixed
 
 - Recognise the `task`, `csv` and `gfx` standard-library modules
