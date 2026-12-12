@@ -13,8 +13,10 @@ dependencies, a lockfile with exact commit + checksum pins, and publishing to
 a **Spore** registry index. It is the first of the three ecosystem tools
 (XPM → Spore → xforge) and is **written in XPhage itself**.
 
-> Status: **v0.1.1** — minimum viable, matching the first stable compiler
-> release, with Cargo-style progress output and any-git-host fixes. See *Limitations* for what is deliberately not here yet.
+> Status: **v0.1.5** — Cargo-style progress output, any-git-host support,
+> Ed25519 signed publishing with strict publisher-username identity, and
+> anonymous install counting. See *Limitations* for what is deliberately
+> not here yet.
 
 ## Hosting plan
 
@@ -416,7 +418,7 @@ Self-hosted registries can point `XPM_STATS_URL` at their own endpoint.
 - Cache: `$XPM_CACHE_DIR` or `~/.cache/xpm/` — `pkg/<name>@<commit>/`
   immutable checkouts, `index/` for cloned indexes, `tmp/` scratch.
 
-## Limitations (v0.1.1, honestly)
+## Limitations
 
 - **Signing needs OpenSSL at runtime** (via `crypt`, like TLS):
   on a machine with no OpenSSL 3/4, `keygen`/signed publish fail
