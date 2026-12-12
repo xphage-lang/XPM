@@ -86,7 +86,7 @@ if needs_build; then
     L="$XPHAGE_HOME/library"
     ( cd "$STAGE" && XPHAGE_HOME="$XPHAGE_HOME" "$XPHAGE" build -o a.out \
         "$L/core/core.xh" "$L/string/string.xh" "$L/io/io.xh" \
-        "$L/os/os.xh" "$L/collections/collections.xh" \
+        "$L/os/os.xh" "$L/collections/collections.xh" "$L/crypt/crypt.xh" \
         "$ROOT/src/util.xh" "$ROOT/src/toml.xh" "$ROOT/src/main.xp" )
     mv "$STAGE/a.out" "$BIN"
 fi
