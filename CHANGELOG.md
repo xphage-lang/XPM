@@ -23,9 +23,13 @@ of the release notes, not an afterthought.
 
 ## [Unreleased]
 
-### Added
+### Security
 
-- Consumer-side revocation enforcement: installs signed by a key in the registry `security/revocations.json` are refused; advisory presence warns.
+- Consumer-side signing-key revocation enforcement: an install
+  signed by a key listed in the registry
+  `security/revocations.json` is refused, even when the
+  signature itself is valid. A package with a published
+  security advisory now produces a warning at install time.
 
 ### Changed
 
