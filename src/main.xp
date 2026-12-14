@@ -1630,6 +1630,16 @@ pulse compile_files(files: ref Vec<str>, entry: str, staging: str, backend: str)
         fi2 += 1
     }
     cmd = cmd + sh_quote(entry)
+    // Pass the runtime archive explicitly: generated programs
+    // reference xprt_* primitives, and relying on the
+    // compiler's archive lookup alone left macOS builds with
+    // undefined xprt symbols (v0.2.0 archive, XPM CI). The
+    // compiler accepts a direct .a path as a link argument.
+    shadow xprt_lib = path_join(path_join(home, "xprt"), "libxprt.a")
+    if !io_is_file(xprt_lib) {
+        xprt_lib = path_join(path_join(home, "xprt"), "xprt.lib")
+    }
+    if io_is_file(xprt_lib) { cmd = cmd + " " + sh_quote(xprt_lib) }
     atom rc2 = sh_run(cmd)
     probe os_chdir(cwd) {
         diverge Result.Ok(b) -> { }

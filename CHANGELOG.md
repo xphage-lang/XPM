@@ -33,6 +33,10 @@ of the release notes, not an afterthought.
 
 ### Fixed
 
+- macOS builds link the xprt runtime archive explicitly
+  (launcher + `xpm build` pass `xprt/libxprt.a` to the
+  compiler): relying on the compiler's archive lookup alone
+  left undefined `xprt_*` symbols on macOS arm64.
 - Builds with the current compiler again: `eprintln` (removed
   from the language in favour of `beam`/`eprint`) replaced.
 
