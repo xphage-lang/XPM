@@ -14,7 +14,7 @@ dependencies, a lockfile with exact commit + checksum pins, and publishing to
 a **Spore** registry index. It is the first of the three ecosystem tools
 (XPM → Spore → xforge) and is **written in XPhage itself**.
 
-> Status: **v0.1.6** — Cargo-style progress output, any-git-host support,
+> Status: **v0.1.7** — full `.xui` app builds (`xpm new --template=fusion`, then `xpm run`), project templates, Cargo-style progress output, any-git-host support,
 > Ed25519 signed publishing with strict publisher-username identity,
 > signing-key revocation enforcement, and anonymous install counting. See *Limitations* for what is deliberately
 > not here yet.

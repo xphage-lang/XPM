@@ -83,7 +83,7 @@ check_file() {
 gitc() { git -c user.email=e2e@xpm.test -c user.name="xpm e2e" "$@"; }
 
 # ---------- 1. version ----------
-expect_out "xpm version" "xpm 0.1.6" "$XPM" version
+expect_out "xpm version" "xpm 0.1.7" "$XPM" version
 
 # ---------- 2. new (binary project) ----------
 cd "$TMP"
