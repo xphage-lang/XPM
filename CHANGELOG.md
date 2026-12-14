@@ -23,6 +23,8 @@ of the release notes, not an afterthought.
 
 ## [Unreleased]
 
+## [0.1.7] - 2026-12-14
+
 ### Added
 
 - Full `.xui` app builds: a `.xui` `[build] entry` plus a
