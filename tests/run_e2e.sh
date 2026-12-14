@@ -712,6 +712,92 @@ else
     say_fail "stats: python3 + curl available for the mock endpoint test"
 fi
 
+# ---------- full .xui app build (Fusion) ----------
+# Template scaffold: .xui entry + fusion-ui dependency.
+cd "$TMP"; "$XPM" new fusionapp --template=fusion >/dev/null
+if grep -q 'entry = "src/app.xui"' "$TMP/fusionapp/xpm.toml" \
+    && grep -q 'fusion-ui = { git =' "$TMP/fusionapp/xpm.toml" \
+    && [ -f "$TMP/fusionapp/src/app.xui" ]; then
+    say_pass "fusion template: .xui entry + fusion-ui dependency"
+else
+    say_fail "fusion template scaffold"
+fi
+# End-to-end: nested engine sources in a path dependency +
+# declarative .xui entry build and run through xpm alone.
+mkdir -p "$TMP/fusion-ui/src/aeoncorex/fusion/core" "$TMP/fusion-ui/src/aeoncorex/fusion/widgets"
+cat > "$TMP/fusion-ui/xpm.toml" <<'TOML'
+[package]
+name = "fusion-ui"
+version = "0.0.0"
+license = "AGPL-3.0"
+edition = "2025"
+[lib]
+path = "src/aeoncorex/fusion/fusion.xp"
+TOML
+mkdir -p "$TMP/fusion-ui/src/aeoncorex/fusion"
+printf '// engine index\n' > "$TMP/fusion-ui/src/aeoncorex/fusion/fusion.xp"
+cat > "$TMP/fusion-ui/src/aeoncorex/fusion/core/core.xp" <<'XP'
+forge Fusion { text: Vec<str> root: int }
+pulse fusion_new(w: int, h: int) -> Fusion { return spawn Fusion { text: spawn Vec<str> { }, root: -1 } }
+pulse fusion_set_root(e: mut_ref Fusion, id: int) { e.root = id }
+pulse fusion_add(e: mut_ref Fusion, parent: int, child: int) { }
+pulse fusion_color(hex: str) -> int { return 0 }
+pulse fusion_render(e: mut_ref Fusion, bg: int) { beam "rendered" }
+pulse fusion_save_png(e: mut_ref Fusion, path: str) -> int { return 1 }
+atom FUSION_STRETCH: int = 3
+atom FUSION_THEME_SURFACE: int = 1
+atom FUSION_FONT_TITLE: int = 20
+atom FUSION_WEIGHT_SEMIBOLD: int = 600
+XP
+cat > "$TMP/fusion-ui/src/aeoncorex/fusion/widgets/widgets.xp" <<'XP'
+pulse stub_node(e: mut_ref Fusion, text: str) -> int { e.text.push(text) return e.text.len() - 1 }
+pulse fusion_orbit(e: mut_ref Fusion) -> int { return stub_node(e, "orbit") }
+pulse fusion_vision(e: mut_ref Fusion, text: str) -> int { return stub_node(e, text) }
+pulse fusion_trigger(e: mut_ref Fusion, label: str, action: int) -> int { return stub_node(e, label) }
+pulse fusion_app_bar(e: mut_ref Fusion, title: str) -> int { return stub_node(e, title) }
+pulse fusion_checkbox(e: mut_ref Fusion, label: str, initial: int, action: int) -> int { return stub_node(e, label) }
+pulse weave_align(e: mut_ref Fusion, id: int, align: int) -> int { return id }
+pulse weave_theme_role(e: mut_ref Fusion, id: int, role: int) -> int { return id }
+pulse weave_elevation(e: mut_ref Fusion, id: int, level: int) -> int { return id }
+pulse weave_fill_width(e: mut_ref Fusion, id: int) -> int { return id }
+pulse weave_padding(e: mut_ref Fusion, id: int, px: int, py: int) -> int { return id }
+pulse weave_gap(e: mut_ref Fusion, id: int, gap: int) -> int { return id }
+pulse weave_corner_radius(e: mut_ref Fusion, id: int, r: int) -> int { return id }
+pulse weave_typography(e: mut_ref Fusion, id: int, px: int, weight: int) -> int { return id }
+XP
+mkdir -p "$TMP/xuiapp/src"
+cat > "$TMP/xuiapp/xpm.toml" <<TOML
+[package]
+name = "xuiapp"
+version = "0.1.0"
+license = "MIT"
+edition = "2025"
+[dependencies]
+fusion-ui = { path = "$TMP/fusion-ui" }
+[build]
+entry = "src/app.xui"
+TOML
+cat > "$TMP/xuiapp/src/app.xui" <<'XUI'
+~link "fusion-ui"
+flux count: int = 0
+fusion App {
+    Orbit(weave().padding(16, 16).gap(12)) {
+        BeamBar("Hello")
+        Tick("Wi-Fi", true) { absorb "wifi" }
+        Vision(f"Count: {count}").type(title, bold)
+        Trigger("+") { emit "increment" }
+    }
+}
+absorb "increment" { count = count + 1 }
+XUI
+cd "$TMP/xuiapp"
+out=$("$XPM" run 2>&1) && rc=0 || rc=$?
+if [ $rc -eq 0 ] && printf '%s' "$out" | grep -q "App: root="; then
+    say_pass "xpm run builds+runs full .xui app (nested engine dep)"
+else
+    say_fail "xpm .xui app run (rc=$rc out=$(printf '%s' "$out" | tail -5))"
+fi
+
 # ---------- summary ----------
 echo "----------------------------------------"
 echo "xpm e2e: $PASSN passed, $FAILN failed"
