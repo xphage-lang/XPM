@@ -12,7 +12,7 @@
 // Portability: os_exec is system(), i.e. /bin/sh on POSIX and
 // cmd.exe on Windows. Every shell interaction below is written
 // for both: quoting, file removal/moving, directory links and
-// the tree checksum (pure XPhage SHA-256 -- no find/sha256sum)
+// the tree checksum (native crypt SHA-256 -- no find/sha256sum)
 // all branch on is_windows() where the shells differ. Commands
 // XPM drives on Windows are git, the xphage compiler, the built
 // program, and cmd builtins (rmdir/move/mklink/attrib/where);
@@ -24,6 +24,7 @@
 ~link "os"
 ~link "string"
 ~link "collections"
+~link "crypt"
 
 // ---- errors -------------------------------------------------
 
@@ -546,54 +547,16 @@ pulse sha256_core(data: str, is_hex: bool, msglen: int) -> str {
 // checksum byte-exact for binary files too, at the cost of one
 // external command for those files only.
 pulse sha256_file_hex(path: str) -> str {
-    shadow content = ""
-    shadow ok = true
-    probe io_read_bytes(path) {
-        diverge Result.Ok(s) -> { content = s }
-        diverge Result.Err(e) -> { ok = false }
-    }
-    if !ok { return "" }
-    shadow size = content.len()
-    probe io_size(path) {
-        diverge Result.Ok(n) -> { size = n }
-        diverge Result.Err(e) -> { ok = false }
-    }
-    if !ok { return "" }
-    if size == content.len() { return sha256_hex(content) }
-    shadow hex = ""
-    if is_windows() {
-        atom tmp = path_join(io_temp_dir(), f"xpm-hex-{os_pid()}.txt")
-        atom r = sh_cap("certutil -encodehex -f " + sh_quote(win_path(path))
-            + " " + sh_quote(win_path(tmp)) + " 12")
-        if r.code != 0 { return "" }
-        atom raw = read_file_or(tmp, "")
-        probe io_delete(tmp) {
-            diverge Result.Ok(b) -> { }
-            diverge Result.Err(e) -> { }
-        }
-        if raw == "" { return "" }
-        // Raw hex, possibly line-wrapped; join the trimmed
-        // lines. (Not str_replace: it is quadratic on the
-        // hundreds of KB a binary file hex-encodes to.)
-        atom lines = str_split_lines(raw)
-        shadow li = 0
-        while li < lines.len() {
-            hex = hex + str_trim(lines.get(li))
-            li += 1
-        }
-    } else {
-        // tr strips od's spacing in the shell, for the same
-        // quadratic-str_replace reason.
-        atom r = sh_cap("od -An -tx1 -v -- " + sh_quote(path)
-            + " | tr -d '[:space:]'")
-        if r.code != 0 { return "" }
-        hex = str_trim(r.out)
-    }
-    // What remains must be exactly 2*size hex digits, or the
-    // encoder's output is not what we expect and the checksum
-    // must fail loud, not guess.
-    if hex.len() != size * 2 { return "" }
-    return sha256_of_hex(hex)
+    // Native streamed SHA-256 (crypt module, OpenSSL-backed):
+    // identical digest to the pure-XPhage implementation, but a
+    // package tree with multi-MB binary assets (fusion-ui's
+    // Android proof APKs) no longer takes minutes to checksum
+    // on every resolve. The pure implementation below remains
+    // for in-memory strings and as the reference definition.
+    if !io_is_file(path) { return "" }
+    atom digest = hash_file_sha256(path)
+    if digest.len() != 64 { return "" }
+    return digest
 }
 
 // Collect "./relative/path" for every file under dir, applying
@@ -636,7 +599,7 @@ pulse tree_sha256(dir: str) -> str {
         if digest == "" { return "" }
         listing = listing + digest + "  " + rel + "\n"
     }
-    return sha256_hex(listing)
+    return hash_sha256(listing)
 }
 
 // ---- git ----------------------------------------------------
