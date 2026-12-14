@@ -25,6 +25,23 @@ of the release notes, not an afterthought.
 
 ### Added
 
+- Full `.xui` app builds: a `.xui` `[build] entry` plus a
+  `fusion-ui` dependency builds and runs end to end with
+  `xpm run`. Dependency and project sources are collected
+  recursively (`.xh`/`.xp`/`.xp0`/`.xui` under `src/`), so
+  nested engine module trees contribute correctly; a
+  dependency's own app entry is never injected.
+- `xpm new --template=fusion` now scaffolds that full app
+  (`.xui` entry, fusion-ui git dependency, professional
+  XPhage-style screen) instead of a placeholder main.
+
+### Fixed
+
+- Tree checksums use the native crypt SHA-256 (identical
+  digests): resolving a package with multi-MB binary assets
+  no longer takes minutes of pure-XPhage hashing.
+- `datetime` and `regex` recognised as stdlib `~link` names.
+
 - Project templates: `xpm new <name> --template=tri-modular|fusion|game|web|lib`
   scaffolds a dedicated starter per shape (tri-modular .xh/.xp0
   split, Fusion .xui screen, deterministic game simulation core,
