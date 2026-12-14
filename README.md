@@ -188,20 +188,26 @@ and finally the entry point (`[build] entry`, default `src/main.xp`). The
 binary lands in `target/<name>`. Compiler output — including errors — is
 passed through verbatim.
 
-### Known compiler limitation (and XPM's bridge)
+### Full `.xui` app builds (Fusion UI)
 
-The compiler's **multi-file** path (`compile_multi` in
-`compiler/xphage_interface/src/interface.cpp`) never calls
-`resolve_stdlib_links`, unlike the single-file paths — so in a multi-file
-build, `~link "os"` etc. are silently left unresolved and stdlib calls
-fail with XP2002. XPM bridges this exactly the way the compiler's own
-resolver does: it scans all sources for `~link "<stdlib>"`, and passes the
-modules' `.xh` files explicitly, dependencies first, deduplicated. The
-smallest compiler fix is one call — run `resolve_stdlib_links` on the
-merged program inside `compile_multi`, as `compile()`/`compile_xp()` do —
-after which XPM's scan becomes a no-op safety net. Non-stdlib `~link`
-targets (package names) are left alone by the compiler by design; the
-declarations arrive via the files XPM passes.
+A project whose `[build] entry` is a `.xui` screen is a full
+Fusion app: XPM resolves the `fusion-ui` dependency (git, path
+or Spore), passes every engine source under its `src/`
+(recursive `.xh`/`.xp`/`.xp0`/`.xui`, so nested module trees
+like `src/aeoncorex/fusion/**` work), plus the project's own
+screens/logic, plus the entry screen to the compiler, which
+lowers `.xui` natively and synthesizes a screenshot main when
+the project has no main of its own (a hand-written `.xp0` shell
+main always wins). `xpm new myapp --template=fusion` scaffolds
+exactly this; `xpm run` builds and runs it end to end.
+
+`~link "<stdlib>"` resolves in every file of a multi-file
+build in the current compiler; XPM's explicit stdlib scan
+remains as a deduplicated safety net for older compilers.
+Non-stdlib `~link` targets (package names) are left alone by
+the compiler by design; the declarations arrive via the files
+XPM passes. Tree checksums use the native crypt SHA-256, so
+packages with multi-MB binary assets resolve in seconds.
 
 ## The Spore index
 
