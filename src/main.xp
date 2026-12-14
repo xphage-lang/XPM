@@ -1456,28 +1456,55 @@ pulse list_dir_paths(dir: str) -> Vec<str> {
     return out
 }
 
-// The .xh files a dependency package contributes to a build:
-// every .xh in its src/, with the declared [lib] entry last so
-// helper files are merged before the module's own surface.
+// Recursively collect buildable sources (.xh/.xp/.xp0/.xui)
+// under a directory, sorted for deterministic build order.
+// This is what lets a package like fusion-ui contribute its
+// whole engine (src/aeoncorex/fusion/**/*.xp) to a consumer
+// build -- the old non-recursive .xh-only scan could not.
+pulse collect_sources(dir: str, depth: int, out: mut_ref Vec<str>) -> void {
+    if depth > 8 { return }
+    if !io_is_dir(dir) { return }
+    atom entries = sort_strs(list_dir_paths(dir))
+    shadow i = 0
+    while i < entries.len() {
+        atom p = entries.get(i)
+        if io_is_dir(p) {
+            collect_sources(p, depth + 1, out)
+        } elif str_ends_with(p, ".xh") || str_ends_with(p, ".xp")
+            || str_ends_with(p, ".xp0") || str_ends_with(p, ".xui") {
+            out.push(p)
+        }
+        i += 1
+    }
+}
+
+pulse source_files_under(dir: str) -> Vec<str> {
+    atom out: Vec<str> = spawn Vec<str> { }
+    collect_sources(dir, 0, out)
+    return sort_strs(out)
+}
+
+// The source files a dependency package contributes to a build:
+// every .xh/.xp/.xp0/.xui under its src/ (recursive), with the
+// declared [lib] entry last so helper files merge before the
+// module's own surface. The package's own app entry (if any)
+// is excluded -- a dependency never injects its main.
 pulse pkg_xh_files(r: ref Resolved) -> Vec<str> {
     atom man = manifest_load(r.dir)
     atom libabs = path_join(r.dir, man.lib)
+    atom entryabs = path_join(r.dir, man.entry)
     atom files: Vec<str> = spawn Vec<str> { }
-    atom srcdir = path_join(r.dir, "src")
-    if io_is_dir(srcdir) {
-        atom raw_entries = list_dir_paths(srcdir)
-        atom entries = sort_strs(raw_entries)
-        shadow i = 0
-        while i < entries.len() {
-            atom p = entries.get(i)
-            if str_ends_with(p, ".xh") && p != libabs { files.push(p) }
-            i += 1
-        }
+    atom all = source_files_under(path_join(r.dir, "src"))
+    shadow i = 0
+    while i < all.len() {
+        atom p = all.get(i)
+        if p != libabs && p != entryabs { files.push(p) }
+        i += 1
     }
     if io_is_file(libabs) {
-        files.push(libabs)
+        if libabs != entryabs { files.push(libabs) }
     } elif files.len() == 0 {
-        die(f"package '{r.name}' has no library sources (expected {man.lib} or .xh files in src/)")
+        die(f"package '{r.name}' has no library sources (expected {man.lib} or sources in src/)")
     }
     return files
 }
@@ -1499,7 +1526,8 @@ pulse is_stdlib_name(name: str) -> bool {
         || name == "string" || name == "collections" || name == "net"
         || name == "os" || name == "crypt" || name == "ai"
         || name == "solver" || name == "json" || name == "task"
-        || name == "csv" || name == "gfx"
+        || name == "csv" || name == "gfx" || name == "datetime"
+        || name == "regex"
 }
 
 // All `~link "name"` targets in a source file, in order.
@@ -1662,17 +1690,20 @@ pulse compile_project(root: str, man: ref PkgManifest, deps: ref Vec<Resolved>, 
         }
         di += 1
     }
-    atom srcdir = path_join(root, "src")
-    if io_is_dir(srcdir) {
-        atom raw_entries = list_dir_paths(srcdir)
-        atom entries = sort_strs(raw_entries)
-        shadow ei = 0
-        while ei < entries.len() {
-            if str_ends_with(entries.get(ei), ".xh") { files.push(entries.get(ei)) }
-            ei += 1
-        }
-    }
+    // Project sources: every .xh/.xp/.xp0/.xui under src/
+    // (recursive) except the entry itself, which goes last.
+    // A .xui entry is a full Fusion app: dependency engine
+    // modules + project screens/logic + the entry screen; the
+    // compiler synthesizes the screenshot main when the project
+    // has no main of its own, and a hand-written .xp0 shell
+    // main always wins.
     atom entry = path_join(root, man.entry)
+    atom own_sources = source_files_under(path_join(root, "src"))
+    shadow ei = 0
+    while ei < own_sources.len() {
+        if own_sources.get(ei) != entry { files.push(own_sources.get(ei)) }
+        ei += 1
+    }
     if !io_is_file(entry) { die(f"entry point not found: {entry} (set [build] entry in xpm.toml)") }
     return compile_files(files, entry, staging, backend)
 }
@@ -1758,6 +1789,9 @@ pulse cmd_new(name: str, template: str) -> void {
     man = man + "\n[dependencies]\n"
     if lib {
         man = man + "\n[lib]\npath = \"src/lib.xh\"\n"
+    } elif template == "fusion" {
+        man = man + "fusion-ui = { git = \"https://github.com/xphage-lang/fusion-ui\" }\n"
+        man = man + "\n[build]\nentry = \"src/app.xui\"\n"
     } elif template == "tri-modular" {
         man = man + "\n[build]\nentry = \"src/main.xp0\"\n"
     } else {
@@ -1768,13 +1802,12 @@ pulse cmd_new(name: str, template: str) -> void {
         atom fn = str_replace(name, "-", "_")
         shadow src = "// " + name + " -- an XPhage library package.\n"
         src = src + "// Consumers add it with `xpm add` and link it with ~link \"" + name + "\";\n"
-        src = src + "// xpm passes this file (and any other .xh in src/) to the compiler.\n\n"
+        src = src + "// xpm passes this file (and any other sources in src/) to the compiler.\n\n"
         src = src + "pulse " + fn + "_hello(who: str) -> str {\n"
         src = src + "    return f\"Hello, {who}, from " + name + "!\"\n"
         src = src + "}\n"
         write_file(path_join(path_join(dir, "src"), "lib.xh"), src)
     } elif template == "tri-modular" {
-        // Logic layer (.xh): declarations + signatures.
         shadow models = "// " + name + " -- logic layer (.xh): declarations only.\n"
         models = models + "// Bodies live in src/main.xp0 (execution layer).\n\n"
         models = models + "forge Task {\n    title: str\n    done: bool\n}\n\n"
@@ -1789,23 +1822,41 @@ pulse cmd_new(name: str, template: str) -> void {
         src = src + "    beam task_label(t)\n}\n"
         write_file(path_join(path_join(dir, "src"), "main.xp0"), src)
     } elif template == "fusion" {
-        // Declarative .xui screen + a runnable entry that prints
-        // the build command. The Fusion engine modules are not a
-        // Spore package yet, so the .xui build needs the fusion-ui
-        // checkout (stated in README, never faked).
+        // Full .xui app: entry is the declarative screen, XPM
+        // resolves the fusion-ui engine dependency and passes
+        // every engine module + screen to the compiler, so
+        // `xpm run` builds and runs the app end to end.
         shadow xui = "~link \"fusion-ui\"\n\n"
-        xui = xui + "flux count: int = 0\n\n"
-        xui = xui + "fusion App {\n    Orbit {\n"
-        xui = xui + "        Vision(f\"Count: {count}\")\n"
-        xui = xui + "        Trigger(\"+\") { emit increment }\n"
+        xui = xui + "flux count: int = 0\n"
+        xui = xui + "flux show_details: bool = true\n\n"
+        xui = xui + "atom card = weave().fill_width().corner_radius(16).padding(14, 16).theme(surface).elevation(2)\n\n"
+        xui = xui + "forge ProfileCard(name: str, role: str) {\n"
+        xui = xui + "    Signal(card) {\n        OrbitH {\n"
+        xui = xui + "            Halo(\"NH\", size: 48)\n            Spacer(12)\n"
+        xui = xui + "            Orbit {\n                Vision(name).type(subtitle, semibold)\n"
+        xui = xui + "                Vision(role).type(body).color(\"#8A8AA3\")\n            }\n"
+        xui = xui + "            Spacer(weight: 1)\n            Beacon(\"3\")\n"
+        xui = xui + "        }.align(center)\n    }\n}\n\n"
+        xui = xui + "fusion App {\n    Scaffold {\n"
+        xui = xui + "        top_bar: BeamBar(\"" + name + "\") {\n"
+        xui = xui + "            Spacer(weight: 1)\n            Trigger(\"Save\") { emit \"save\" }\n        }\n"
+        xui = xui + "        content: Orbit(weave().padding(16, 20).gap(12).theme(background)) {\n"
+        xui = xui + "            ProfileCard(\"Nahid Hasan\", \"AeonCoreX\")\n"
+        xui = xui + "            Probe(\"Search apps...\") { absorb \"on_search\" }.fill_width()\n"
+        xui = xui + "            Tick(\"Wi-Fi\", true) { absorb \"wifi\" }\n"
+        xui = xui + "            PulseBar(value: 65).fill_width()\n"
+        xui = xui + "            probe show_details {\n"
+        xui = xui + "                Vision(f\"Count: {count}\").type(title, bold)\n            }\n"
+        xui = xui + "            Stream(row_h: 52) {\n                Vision(\"Alpha\")\n"
+        xui = xui + "                Vision(\"Beta\")\n                Vision(\"Gamma\")\n            }.weight(1)\n"
+        xui = xui + "            Trigger(\"+\") { emit \"increment\" }\n        }\n"
+        xui = xui + "        bottom_bar: NavOrbit {\n"
+        xui = xui + "            Trigger(\"Home\") { emit \"nav_home\" }\n"
+        xui = xui + "            Trigger(\"Search\") { emit \"nav_search\" }\n"
+        xui = xui + "            Trigger(\"Profile\") { emit \"nav_profile\" }\n        }\n"
         xui = xui + "    }\n}\n\n"
-        xui = xui + "absorb increment { count = count + 1 }\n"
+        xui = xui + "absorb \"increment\" { count = count + 1 }\n"
         write_file(path_join(path_join(dir, "src"), "app.xui"), xui)
-        shadow src = "// " + name + " -- Fusion UI app. The screen is src/app.xui;\n"
-        src = src + "// build it with the Fusion engine modules (see README).\n\n"
-        src = src + "pulse main() {\n"
-        src = src + "    beam \"Fusion app: build src/app.xui with the fusion-ui engine modules (see README)\"\n}\n"
-        write_file(path_join(path_join(dir, "src"), "main.xp"), src)
     } elif template == "game" {
         shadow src = "// " + name + " -- game template: deterministic fixed-timestep\n"
         src = src + "// simulation core. Rendering/input plug in here (gfx module /\n"
@@ -1875,13 +1926,13 @@ pulse cmd_new(name: str, template: str) -> void {
     write_file(path_join(dir, ".gitignore"), "/target\n")
     shadow readme = "# " + name + "\n\nAn XPhage package.\n"
     if template == "fusion" {
-        readme = readme + "\nFusion UI app: the screen is `src/app.xui` (declarative,\n"
-        readme = readme + "compiler-native lowering + flux). Build it with the Fusion\n"
-        readme = readme + "engine modules from https://github.com/xphage-lang/fusion-ui :\n\n"
-        readme = readme + "    xphage build src/app.xui <fusion-ui>/src/fusion.xp <fusion-ui>/src/font.xp \\\n"
-        readme = readme + "        <fusion-ui>/src/core.xp <fusion-ui>/src/widgets.xp <fusion-ui>/src/text.xp \\\n"
-        readme = readme + "        <fusion-ui>/src/layout.xp <fusion-ui>/src/input.xp \\\n"
-        readme = readme + "        <fusion-ui>/src/animation.xp <fusion-ui>/src/render.xp\n"
+        readme = readme + "\nFusion UI app: the screen is `src/app.xui` (declarative .xui,\n"
+        readme = readme + "compiler-native lowering + flux, XPhage-style forge/probe/beam\n"
+        readme = readme + "vocabulary). XPM resolves the fusion-ui engine dependency and\n"
+        readme = readme + "builds the full app:\n\n    xpm run\n\n"
+        readme = readme + "That renders the first screen to app.png. Add a hand-written\n"
+        readme = readme + "`src/main.xp0` shell main for a live window/Android shell; it\n"
+        readme = readme + "always wins over the synthesized screenshot main.\n"
     }
     if template == "web" {
         readme = readme + "\nWeb app: `xpm run -- serve` listens on http://127.0.0.1:8080\n"
