@@ -748,6 +748,8 @@ atom FUSION_STRETCH: int = 3
 atom FUSION_THEME_SURFACE: int = 1
 atom FUSION_FONT_TITLE: int = 20
 atom FUSION_WEIGHT_SEMIBOLD: int = 600
+atom FUSION_WEIGHT_BOLD: int = 700
+pulse fusion_set_text(e: mut_ref Fusion, id: int, text: str) { e.text[id] = text }
 XP
 cat > "$TMP/fusion-ui/src/aeoncorex/fusion/widgets/widgets.xp" <<'XP'
 pulse stub_node(e: mut_ref Fusion, text: str) -> int { e.text.push(text) return e.text.len() - 1 }
