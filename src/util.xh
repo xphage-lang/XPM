@@ -30,12 +30,12 @@
 // Print an error and exit nonzero. Never returns in practice
 // (os_exit terminates the process).
 pulse die(msg: str) -> void {
-    eprintln(f"xpm: error: {msg}")
+    eprint(f"xpm: error: {msg}\n")
     os_exit(1)
 }
 
 pulse warn(msg: str) -> void {
-    eprintln(f"xpm: warning: {msg}")
+    eprint(f"xpm: warning: {msg}\n")
 }
 
 // ---- environment --------------------------------------------
@@ -59,7 +59,7 @@ pulse status(label: str, msg: str) -> void {
     while pad.len() + label.len() < 12 {
         pad = pad + " "
     }
-    eprintln(f"{pad}{label} {msg}")
+    eprint(f"{pad}{label} {msg}\n")
 }
 
 // Elapsed wall time since start_ms (os_time_ms), cargo-style:

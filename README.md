@@ -121,7 +121,7 @@ with the latest official XPhage release, checksum-verified.
 ## Usage
 
 ```sh
-xpm new <name> [--lib]     # scaffold a project (or a library package)
+xpm new <name> [--lib] [--template=tri-modular|fusion|game|web|lib]  # scaffold a project
 xpm build                  # compile into target/<name>
 xpm run [-- <args>...]     # build + run; args after -- reach the program
 xpm check                  # compile without keeping the binary

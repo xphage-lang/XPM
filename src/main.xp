@@ -1718,7 +1718,11 @@ pulse manifest_edit_deps(root: str, name: str, newline: str, remove: bool) -> vo
 
 // ---------- commands: new ----------
 
-pulse cmd_new(name: str, lib: bool) -> void {
+pulse cmd_new(name: str, template: str) -> void {
+    shadow lib = template == "lib"
+    if template != "" && template != "lib" && template != "tri-modular" && template != "fusion" && template != "game" && template != "web" {
+        die(f"unknown template '{template}': use tri-modular, fusion, game, web or lib")
+    }
     if !valid_pkg_name(name) {
         die(f"invalid package name '{name}': use lowercase letters, digits, '-' and '_', starting with a letter")
     }
@@ -1744,6 +1748,8 @@ pulse cmd_new(name: str, lib: bool) -> void {
     man = man + "\n[dependencies]\n"
     if lib {
         man = man + "\n[lib]\npath = \"src/lib.xh\"\n"
+    } elif template == "tri-modular" {
+        man = man + "\n[build]\nentry = \"src/main.xp0\"\n"
     } else {
         man = man + "\n[build]\nentry = \"src/main.xp\"\n"
     }
@@ -1757,6 +1763,89 @@ pulse cmd_new(name: str, lib: bool) -> void {
         src = src + "    return f\"Hello, {who}, from " + name + "!\"\n"
         src = src + "}\n"
         write_file(path_join(path_join(dir, "src"), "lib.xh"), src)
+    } elif template == "tri-modular" {
+        // Logic layer (.xh): declarations + signatures.
+        shadow models = "// " + name + " -- logic layer (.xh): declarations only.\n"
+        models = models + "// Bodies live in src/main.xp0 (execution layer).\n\n"
+        models = models + "forge Task {\n    title: str\n    done: bool\n}\n\n"
+        models = models + "pulse task_label(t: ref Task) -> str\n"
+        write_file(path_join(path_join(dir, "src"), "models.xh"), models)
+        shadow src = "// " + name + " -- execution layer (.xp0).\n\n"
+        src = src + "pulse task_label(t: ref Task) -> str {\n"
+        src = src + "    if t.done { return f\"[x] {t.title}\" }\n"
+        src = src + "    return f\"[ ] {t.title}\"\n}\n\n"
+        src = src + "pulse main() {\n"
+        src = src + "    shadow t = spawn Task { title: \"ship it\", done: true }\n"
+        src = src + "    beam task_label(t)\n}\n"
+        write_file(path_join(path_join(dir, "src"), "main.xp0"), src)
+    } elif template == "fusion" {
+        // Declarative .xui screen + a runnable entry that prints
+        // the build command. The Fusion engine modules are not a
+        // Spore package yet, so the .xui build needs the fusion-ui
+        // checkout (stated in README, never faked).
+        shadow xui = "~link \"fusion-ui\"\n\n"
+        xui = xui + "flux count: int = 0\n\n"
+        xui = xui + "fusion App {\n    Orbit {\n"
+        xui = xui + "        Vision(f\"Count: {count}\")\n"
+        xui = xui + "        Trigger(\"+\") { emit increment }\n"
+        xui = xui + "    }\n}\n\n"
+        xui = xui + "absorb increment { count = count + 1 }\n"
+        write_file(path_join(path_join(dir, "src"), "app.xui"), xui)
+        shadow src = "// " + name + " -- Fusion UI app. The screen is src/app.xui;\n"
+        src = src + "// build it with the Fusion engine modules (see README).\n\n"
+        src = src + "pulse main() {\n"
+        src = src + "    beam \"Fusion app: build src/app.xui with the fusion-ui engine modules (see README)\"\n}\n"
+        write_file(path_join(path_join(dir, "src"), "main.xp"), src)
+    } elif template == "game" {
+        shadow src = "// " + name + " -- game template: deterministic fixed-timestep\n"
+        src = src + "// simulation core. Rendering/input plug in here (gfx module /\n"
+        src = src + "// Fusion UI); the simulation is pure and testable headlessly.\n\n"
+        src = src + "forge Player {\n    x: int\n    y: int\n    score: int\n}\n\n"
+        src = src + "pulse step(p: mut_ref Player, tick: int) {\n"
+        src = src + "    p.x += 1\n"
+        src = src + "    if tick % 10 == 0 { p.score += 5 }\n"
+        src = src + "    if p.x > 80 { p.x = 0\n        p.y += 1 }\n}\n\n"
+        src = src + "pulse main() {\n"
+        src = src + "    shadow p = spawn Player { x: 0, y: 0, score: 0 }\n"
+        src = src + "    shadow tick = 0\n"
+        src = src + "    while tick < 600 {\n        step(p, tick)\n        tick += 1\n    }\n"
+        src = src + "    beam f\"game over: x={p.x} y={p.y} score={p.score}\"\n}\n"
+        write_file(path_join(path_join(dir, "src"), "main.xp"), src)
+    } elif template == "web" {
+        shadow src = "~link \"net\"\n~link \"os\"\n\n"
+        src = src + "// " + name + " -- web template: HTTP server (net module).\n"
+        src = src + "// `xpm run -- serve` listens on 127.0.0.1:8080.\n\n"
+        src = src + "pulse handle(req: ref HttpRequest) -> str {\n"
+        src = src + "    if req.path == \"/\" { return \"Hello from " + name + "\" }\n"
+        src = src + "    if req.path == \"/health\" { return \"ok\" }\n"
+        src = src + "    return \"not found\"\n}\n\n"
+        src = src + "pulse main() {\n"
+        src = src + "    atom args = os_args()\n"
+        src = src + "    shadow serve = false\n"
+        src = src + "    shadow i = 1\n"
+        src = src + "    while i < args.len() {\n"
+        src = src + "        if args.get(i) == \"serve\" { serve = true }\n"
+        src = src + "        i += 1\n    }\n"
+        src = src + "    if !serve {\n"
+        src = src + "        beam \"web template: routes / and /health\"\n"
+        src = src + "        beam \"run with `serve` to listen on 127.0.0.1:8080\"\n"
+        src = src + "        return\n    }\n"
+        src = src + "    probe http_server_listen(\"127.0.0.1\", 8080) {\n"
+        src = src + "        diverge Result.Err(e) -> beam f\"listen failed: {e.message}\"\n"
+        src = src + "        diverge Result.Ok(srv) -> {\n"
+        src = src + "            beam \"listening on http://127.0.0.1:8080\"\n"
+        src = src + "            while true {\n"
+        src = src + "                probe http_server_accept(srv) {\n"
+        src = src + "                    diverge Result.Err(e) -> beam f\"accept error: {e.message}\"\n"
+        src = src + "                    diverge Result.Ok(ex) -> {\n"
+        src = src + "                        shadow status = 200\n"
+        src = src + "                        if ex.request.path != \"/\" {\n"
+        src = src + "                            if ex.request.path != \"/health\" { status = 404 }\n"
+        src = src + "                        }\n"
+        src = src + "                        http_respond_text(ex.stream, status, handle(ex.request))\n"
+        src = src + "                        tcp_close(ex.stream)\n"
+        src = src + "                    }\n                }\n            }\n        }\n    }\n}\n"
+        write_file(path_join(path_join(dir, "src"), "main.xp"), src)
     } else {
         shadow src = "// " + name + " -- created by `xpm new`.\n"
         src = src + "// Run it with `xpm run` (extra arguments after `--` are\n"
@@ -1774,13 +1863,31 @@ pulse cmd_new(name: str, lib: bool) -> void {
         write_file(path_join(path_join(dir, "src"), "main.xp"), src)
     }
     write_file(path_join(dir, ".gitignore"), "/target\n")
-    write_file(path_join(dir, "README.md"), "# " + name + "\n\nAn XPhage package.\n")
+    shadow readme = "# " + name + "\n\nAn XPhage package.\n"
+    if template == "fusion" {
+        readme = readme + "\nFusion UI app: the screen is `src/app.xui` (declarative,\n"
+        readme = readme + "compiler-native lowering + flux). Build it with the Fusion\n"
+        readme = readme + "engine modules from https://github.com/xphage-lang/fusion-ui :\n\n"
+        readme = readme + "    xphage build src/app.xui <fusion-ui>/src/fusion.xp <fusion-ui>/src/font.xp \\\n"
+        readme = readme + "        <fusion-ui>/src/core.xp <fusion-ui>/src/widgets.xp <fusion-ui>/src/text.xp \\\n"
+        readme = readme + "        <fusion-ui>/src/layout.xp <fusion-ui>/src/input.xp \\\n"
+        readme = readme + "        <fusion-ui>/src/animation.xp <fusion-ui>/src/render.xp\n"
+    }
+    if template == "web" {
+        readme = readme + "\nWeb app: `xpm run -- serve` listens on http://127.0.0.1:8080\n"
+    }
+    if template == "tri-modular" {
+        readme = readme + "\nTri-modular app: logic in `src/models.xh`, execution in `src/main.xp0`.\n"
+    }
+    write_file(path_join(dir, "README.md"), readme)
     if git_available() {
         sh_run("git -C " + sh_quote(dir) + " init --quiet")
     }
     beam f"created {name} in {dir}"
     if lib {
         beam "next: fill in src/lib.xh, then `xpm publish` to a Spore index"
+    } elif template != "" {
+        beam f"next: cd {name} && xpm run   (template: {template})"
     } else {
         beam "next: cd " + name + " && xpm run"
     }
@@ -2383,7 +2490,8 @@ pulse usage_text() -> str {
     shadow t = "xpm 0.1.6 -- the XPhage package manager\n\n"
     t = t + "Usage: xpm <command> [options]\n\n"
     t = t + "Commands:\n"
-    t = t + "  new <name> [--lib]     create a new project (or library package)\n"
+    t = t + "  new <name> [--lib] [--template=tri-modular|fusion|game|web|lib]\n"
+    t = t + "                         create a new project from a template\n"
     t = t + "  build                  compile the project into target/\n"
     t = t + "  run [-- <args>...]     build and run, passing args to the program\n"
     t = t + "  check                  compile without keeping the binary\n"
@@ -2439,6 +2547,7 @@ pulse main() {
     shadow index_flag = ""
     shadow tag = ""
     shadow lib = false
+    shadow template = ""
     shadow force = false
     shadow unsigned = false
     atom positional: Vec<str> = spawn Vec<str> { }
@@ -2462,6 +2571,9 @@ pulse main() {
             tag = str_slice_from(a, 6)
         } elif a == "--lib" {
             lib = true
+            template = "lib"
+        } elif str_starts_with(a, "--template=") {
+            template = str_slice_from(a, 11)
         } elif a == "--force" {
             force = true
         } elif a == "--unsigned" {
@@ -2475,8 +2587,8 @@ pulse main() {
         }
     }
     if cmd == "new" {
-        if positional.len() < 1 { die("usage: xpm new <name> [--lib]") }
-        cmd_new(positional.get(0), lib)
+        if positional.len() < 1 { die("usage: xpm new <name> [--lib] [--template=tri-modular|fusion|game|web|lib]") }
+        cmd_new(positional.get(0), template)
     } elif cmd == "build" {
         cmd_build(index_flag, backend)
     } elif cmd == "run" {
@@ -2505,7 +2617,7 @@ pulse main() {
         if positional.len() > 1 { die("usage: xpm keygen [path] [--force]") }
         cmd_keygen(key_path, force)
     } else {
-        eprintln(f"xpm: unknown command '{cmd}'")
+        eprint(f"xpm: unknown command '{cmd}'\n")
         beam usage_text()
         os_exit(1)
     }

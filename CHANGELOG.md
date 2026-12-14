@@ -23,6 +23,19 @@ of the release notes, not an afterthought.
 
 ## [Unreleased]
 
+### Added
+
+- Project templates: `xpm new <name> --template=tri-modular|fusion|game|web|lib`
+  scaffolds a dedicated starter per shape (tri-modular .xh/.xp0
+  split, Fusion .xui screen, deterministic game simulation core,
+  HTTP web server, library package). Every template builds and
+  runs with `xpm run` as scaffolded.
+
+### Fixed
+
+- Builds with the current compiler again: `eprintln` (removed
+  from the language in favour of `beam`/`eprint`) replaced.
+
 ## [0.1.6] - 2026-12-12
 
 ### Security
