@@ -14,7 +14,7 @@ dependencies, a lockfile with exact commit + checksum pins, and publishing to
 a **Spore** registry index. It is the first of the three ecosystem tools
 (XPM → Spore → xforge) and is **written in XPhage itself**.
 
-> Status: **v0.1.7** — full `.xui` app builds (`xpm new --template=fusion`, then `xpm run`), project templates, Cargo-style progress output, any-git-host support,
+> Status: **v0.1.8** — full `.xui` app builds (`xpm new --template=fusion`, then `xpm run`), project templates, Cargo-style progress output, any-git-host support,
 > Ed25519 signed publishing with strict publisher-username identity,
 > signing-key revocation enforcement, and anonymous install counting. See *Limitations* for what is deliberately
 > not here yet.
@@ -129,14 +129,15 @@ xpm add <spec>             # add a dependency (forms below)
 xpm remove <name>          # remove a dependency
 xpm list                   # list locked dependencies
 xpm lock                   # resolve and (re)write xpm.lock
-xpm publish [--unsigned]   # publish (signed, when a signing key exists)
+xpm publish                # publish (always signed; signing key required)
 xpm keygen [path]          # create an Ed25519 signing key (private, 0600)
 xpm version | help
 ```
 
 Global options: `--backend=transpiler|llvm|xil`, `--index=<location>`,
 `--compiler=<path>`, `--tag=<tag>` (with `add`),
-`--signing-key=<path>`, `--require-signatures`.
+`--signing-key=<path>`, `--require-signatures` (accepted for
+compatibility — signatures are always required, see *Signing*).
 
 `xpm add` accepts:
 
@@ -246,8 +247,11 @@ yanked      = false
 ```
 
 A `[docs]` section from the publisher's manifest is carried into the entry
-unchanged. A signed version additionally carries `public_key` and
-`signature` (see *Signing* below); unsigned legacy entries have neither.
+unchanged. Every version must additionally carry `public_key` and
+`signature` (see *Signing* below) — signatures are mandatory, and an
+unsigned entry is refused at resolution. A hybrid entry may also
+declare an ML-DSA (post-quantum) leg (`mldsa_public_key` /
+`mldsa_signature`); see *Signing* for how XPM handles it today.
 
 ### Index location
 
@@ -257,9 +261,28 @@ First match wins:
 2. `$XPM_INDEX`
 3. `index = "..."` in `~/.config/xpm/config.toml` (root key or `[registry]`)
 4. `[registries] default = "..."` in the project's `xpm.toml`
-5. **Default: `https://github.com/xphage-lang/Spore`** (cloned into the cache)
+5. **Default: `https://github.com/xphage-lang/Spore`**
 
 A location may be a local directory, a `file://` path, or any git URL.
+
+**Sparse fetch.** When the location is an
+`https://github.com/<owner>/<repo>` URL, resolution does not clone
+the whole registry: it fetches just the one package's entry from
+the repository's `sparse/` tree over HTTPS (the crates.io-style
+sharded layout Spore generates — `sparse/3/c/cli.toml`,
+`sparse/ht/tp/http.toml`, …; sparse entries are byte-identical
+copies of `packages/<name>.toml`, so signature verification is
+exactly as strong), together with `sparse/security/revocations.json`
+and `advisories.json`, which the revocation/advisory checks
+consult. If the sparse fetch fails for any reason (offline, no
+`curl`, no sparse tree in that repo), XPM warns and falls back to
+cloning the index repository into the cache, as before. Local
+directories, `file://` paths and non-GitHub git URLs keep the
+local/clone behaviour, and `xpm publish` always works on a local
+index working copy (cloning first if the location is a git URL).
+`$XPM_SPARSE_RAW_BASE` overrides the raw-file base
+(`https://raw.githubusercontent.com`, branch `main`) for mirrors,
+GitHub Enterprise, or tests.
 
 ## Project manifest — `xpm.toml`
 
@@ -392,23 +415,39 @@ sha256=<tree checksum>
 older releases; XPM warns when a publish signs with a different
 key than a previous version. Key location: `--signing-key=<path>`
 > `$XPM_SIGNING_KEY` > `signing_key` in `~/.config/xpm/config.toml`
-> the default above. An explicitly configured key that is missing
-or malformed fails the publish — XPM never silently publishes
-unsigned when you asked for signing. With no key at the default
-location, publish warns and publishes unsigned (the migration
-path); `--unsigned` makes that choice explicit.
+> the default above. **Signing is mandatory:** with no key —
+default location or explicitly configured — `xpm publish` refuses
+to publish, and the old `--unsigned` flag is removed (passing it
+is an error). Run `xpm keygen` once; that is the whole setup.
 
 **Consumers** — `xpm add` and resolution verify the chosen
 version's signature *before downloading*: valid prints
-`Verified Ed25519 signature for <name> v<version>`; invalid,
-malformed or incomplete is a hard error with no override.
-Unsigned legacy entries warn clearly (commit pin + checksum are
-still verified) — or are refused outright with
-`require_signatures = true` in `~/.config/xpm/config.toml`,
-`XPM_REQUIRE_SIGNATURES=1`, or `--require-signatures`. The Spore
-validator gate verifies signatures cryptographically too, so a
-tampered entry cannot merge into the registry. Full guide:
-`guides/signing-releases.md` in the Spore repository.
+`Verified Ed25519 signature for <name> v<version>`; unsigned,
+invalid, malformed or incomplete is a hard error with **no
+opt-out** — `XPM_REQUIRE_SIGNATURES=0`, `require_signatures = false`
+and `--require-signatures` are still parsed (old scripts/configs
+keep working), but none of them permits an unsigned entry, from
+the default registry or any other; the refusal message says so
+when an opt-out was set. Re-fetching a locked registry package
+re-verifies its signature the same way (a locked version the
+index no longer lists is refused, since it cannot be
+authenticated); a cache hit still builds offline on the lock's
+commit + checksum pins, which were signature-verified when the
+lock was written. The Spore validator gate verifies signatures
+cryptographically too, so a tampered entry cannot merge into the
+registry. Full guide: `guides/signing-releases.md` in the Spore
+repository.
+
+**ML-DSA (post-quantum) leg.** A hybrid entry may carry
+`mldsa_public_key` / `mldsa_signature` alongside the Ed25519
+pair. The XPhage stdlib `crypt` module has no ML-DSA verifier
+yet, so XPM cannot check that leg — and refuses such entries
+loudly rather than silently ignoring a signature it cannot
+verify (the Ed25519 leg alone is not accepted as a substitute
+for an entry that declares an ML-DSA leg). `xpm publish` never
+writes an ML-DSA leg, and preserves an existing version's leg
+verbatim across entry rewrites. Once the stdlib gains ML-DSA
+verification, XPM will verify both legs of a hybrid entry.
 
 ## Download statistics
 
@@ -432,7 +471,8 @@ Self-hosted registries can point `XPM_STATS_URL` at their own endpoint.
   `src/toml.xh` (TOML subset), `src/util.xh` (shell/git/version helpers),
   `xpm` (launcher), `tests/run_e2e.sh` (offline end-to-end suite).
 - Cache: `$XPM_CACHE_DIR` or `~/.cache/xpm/` — `pkg/<name>@<commit>/`
-  immutable checkouts, `index/` for cloned indexes, `tmp/` scratch.
+  immutable checkouts, `index/` for cloned indexes, `index-sparse/`
+  for sparse-fetched entries + security files, `tmp/` scratch.
 
 ## Limitations
 
@@ -449,6 +489,12 @@ Self-hosted registries can point `XPM_STATS_URL` at their own endpoint.
   `vendor`, `doctor`, `registry add`, workspaces, feature flags.
 - Publish writes to a local index working copy only — no PR automation,
   no pushing.
+- ML-DSA hybrid entries are refused until the XPhage stdlib gains
+  an ML-DSA verifier (see *Signing*); Ed25519-only entries are
+  unaffected.
+- Sparse fetch assumes the index repository's sparse tree lives
+  on branch `main` (the Spore layout); a GitHub index repo without
+  one simply falls back to cloning, with a warning.
 - A package contributes the `.xh` files in its `src/` (non-recursive)
   plus its `[lib]` entry; multi-directory package layouts are not
   modelled yet.
@@ -472,12 +518,15 @@ Self-hosted registries can point `XPM_STATS_URL` at their own endpoint.
 XPHAGE_HOME=/path/to/XPhage tests/run_e2e.sh
 ```
 
-Fully offline (file:// git remotes, local index directory): scaffolding,
-argv passthrough, library creation, git dependencies, transitive
-resolution, locking (exact commit + checksum), publishing, publish
-refusals (dirty tree, duplicate version), index resolution by name,
-exact-version adds, remove, and check. Prints PASS/FAIL per step and
-exits non-zero on failure.
+Fully offline (file:// git remotes, local index directory, sparse
+tree served from 127.0.0.1): scaffolding, argv passthrough, library
+creation, git dependencies, transitive resolution, locking (exact
+commit + checksum), publishing, publish refusals (dirty tree,
+duplicate version, unsigned), index resolution by name,
+exact-version adds, mandatory-signature refusals (including
+opt-out attempts), ML-DSA fail-loud, sparse fetch + clone fallback,
+remove, and check. Prints PASS/FAIL per step and exits non-zero on
+failure.
 
 ## License
 
