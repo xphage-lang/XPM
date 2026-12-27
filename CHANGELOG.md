@@ -23,6 +23,45 @@ of the release notes, not an afterthought.
 
 ## [Unreleased]
 
+### Added
+
+- Sparse index fetch: when the index location is an
+  `https://github.com/<owner>/<repo>` URL (the default Spore
+  registry is), resolution fetches just the one package's entry
+  from the repo's sharded `sparse/` tree over HTTPS — plus the
+  `sparse/security/` revocation/advisory files the verifier
+  consults — instead of cloning the whole registry. Any sparse
+  failure warns and falls back to cloning the index; local
+  directories, `file://` paths and non-GitHub git URLs are
+  unchanged, and publish still works on a local index working
+  copy. `$XPM_SPARSE_RAW_BASE` overrides the raw-file base for
+  mirrors/tests.
+- ML-DSA (post-quantum) leg handling: `mldsa_public_key` /
+  `mldsa_signature` entry fields are parsed and preserved across
+  publish rewrites, and an entry carrying an ML-DSA leg is
+  refused with a clear error until the XPhage stdlib gains an
+  ML-DSA verifier — XPM never silently ignores a signature it
+  cannot check, and the Ed25519 leg alone does not substitute
+  for a declared ML-DSA leg.
+
+### Changed
+
+- **Signatures are now mandatory.** An unsigned registry entry
+  is a hard error at resolution (previously it warned, unless
+  `require_signatures` was on), re-fetching a locked version the
+  index no longer lists is refused because its signature cannot
+  be re-verified, and `xpm publish` refuses to publish without a
+  signing key. There is no opt-out: `XPM_REQUIRE_SIGNATURES=0`,
+  `require_signatures = false` and `--require-signatures` are
+  still parsed for compatibility but permit nothing, and the
+  refusal message says so when an opt-out was set. Publishers:
+  run `xpm keygen` once, then publish as usual.
+
+### Removed
+
+- `xpm publish --unsigned`: the flag is gone and passing it is an
+  error explaining that signatures are mandatory.
+
 ## [0.1.7] - 2026-12-14
 
 ### Added
