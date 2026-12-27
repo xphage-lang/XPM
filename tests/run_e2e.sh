@@ -2,7 +2,11 @@
 # XPM end-to-end tests.
 #
 # Fully offline: all git remotes are file:// URLs and the
-# Spore index is a local directory. Requires an xphage
+# Spore index is a local directory (the sparse-fetch section
+# serves a sparse tree from 127.0.0.1; its fallback check
+# attempts a clone of the default index, which fails offline
+# after printing the fallback warning the check asserts).
+# Requires an xphage
 # compiler: $XPHAGE_HOME must point at an extracted XPhage
 # release archive (bin/xphage) or a compiler source tree
 # (build/llvm/xphage or build/std/xphage), or set XPM_XPHAGE.
@@ -83,7 +87,7 @@ check_file() {
 gitc() { git -c user.email=e2e@xpm.test -c user.name="xpm e2e" "$@"; }
 
 # ---------- 1. version ----------
-expect_out "xpm version" "xpm 0.1.7" "$XPM" version
+expect_out "xpm version" "xpm 0.1.8" "$XPM" version
 
 # ---------- 2. new (binary project) ----------
 cd "$TMP"
@@ -238,9 +242,22 @@ else
 fi
 
 # ---------- 7. publish to a local index ----------
+# Signatures are mandatory: publishing without a signing key is
+# refused, and the old --unsigned flag is removed (hard error).
 mkdir -p "$TMP/index"
 git init -q "$TMP/index"
 cd "$TMP/greeter"
+expect_fail_out "publish refuses unsigned (no signing key)" \
+    "refusing to publish unsigned" "$XPM" publish --index="$TMP/index"
+expect_fail_out "publish --unsigned is removed" \
+    "unsigned is no longer supported" \
+    "$XPM" publish --unsigned --index="$TMP/index"
+# One-time key setup for the publishes below. Pointed at via the
+# environment so the default key location stays empty for the
+# keygen tests in section 12.
+export XPM_SIGNING_KEY="$TMP/early.key"
+expect_out "keygen (early key for publish tests)" \
+    "created Ed25519 signing key" "$XPM" keygen "$TMP/early.key"
 expect_out "xpm publish" "published greeter 0.1.0" "$XPM" publish --index="$TMP/index"
 check_file "index entry written" "$TMP/index/packages/greeter.toml"
 ENTRY_SHA=$(grep '^sha256' "$TMP/index/packages/greeter.toml" | grep -o '[0-9a-f]\{64\}' | head -1)
@@ -390,10 +407,14 @@ else
     say_fail "spore validator available at $SPORE"
 fi
 
-# ---------- 12. Ed25519 signing ----------
+# ---------- 12. Ed25519 signing (mandatory) ----------
 # keygen -> signed publish -> verified add; tamper, incomplete
-# and unsigned entries; require_signatures; signature
-# preservation across re-publish; key rotation.
+# and unsigned entries (refused unconditionally -- the old
+# require_signatures opt-in is now the only behaviour, and
+# opting out changes nothing); ML-DSA leg fail-loud; sparse
+# index fetch; signature preservation across re-publish; key
+# rotation.
+unset XPM_SIGNING_KEY
 cd "$TMP"
 out=$("$XPM" keygen 2>&1) && rc=0 || rc=$?
 KEY="$TMP/home/.config/xpm/signing.key"
@@ -488,43 +509,54 @@ expect_fail_out "incomplete signature is refused at add" \
     env XPM_INDEX="$TMP/signindex" "$XPM" add signer
 cp "$TMP/signer.toml.good" "$SENTRY"
 
-# Unsigned legacy: strip both fields. Warns, installs; refused
-# when signatures are required (env and config forms).
+# Unsigned entry: strip both fields. Refused unconditionally --
+# by default, and opting out (env =0, config false) must NOT
+# permit it either; the refusal says the opt-out is ignored.
 sed -i '/^public_key/d;/^signature/d' "$SENTRY"
 cd "$TMP"
 "$XPM" new unsignedapp >/dev/null
 cd "$TMP/unsignedapp"
-out=$(XPM_INDEX="$TMP/signindex" "$XPM" add signer 2>&1) && rc=0 || rc=$?
-if [ $rc -eq 0 ] && printf '%s' "$out" | grep -qF "is unsigned" \
-    && printf '%s' "$out" | grep -qF "added signer 0.1.0"; then
-    say_pass "unsigned legacy entry warns and installs"
-else
-    say_fail "unsigned legacy entry warns and installs (rc=$rc; got: $out)"
-fi
-cd "$TMP"
-"$XPM" new strictapp >/dev/null
-cd "$TMP/strictapp"
-expect_fail_out "require_signatures (env) refuses unsigned" \
-    "refusing because signatures are required" \
-    env XPM_INDEX="$TMP/signindex" XPM_REQUIRE_SIGNATURES=1 "$XPM" add signer
+expect_fail_out "unsigned entry is refused by default" \
+    "signatures are mandatory" \
+    env XPM_INDEX="$TMP/signindex" "$XPM" add signer
+expect_fail_out "XPM_REQUIRE_SIGNATURES=0 does not permit unsigned" \
+    "no longer permits unsigned entries" \
+    env XPM_INDEX="$TMP/signindex" XPM_REQUIRE_SIGNATURES=0 "$XPM" add signer
 mkdir -p "$TMP/home/.config/xpm"
-printf 'require_signatures = true\n' > "$TMP/home/.config/xpm/config.toml"
-expect_fail_out "require_signatures (config) refuses unsigned" \
-    "refusing because signatures are required" \
+printf 'require_signatures = false\n' > "$TMP/home/.config/xpm/config.toml"
+expect_fail_out "require_signatures=false does not permit unsigned" \
+    "no longer permits unsigned entries" \
     env XPM_INDEX="$TMP/signindex" "$XPM" add signer
 rm "$TMP/home/.config/xpm/config.toml"
+expect_fail_out "--require-signatures still accepted, unsigned refused" \
+    "signatures are mandatory" \
+    env XPM_INDEX="$TMP/signindex" "$XPM" add signer --require-signatures
 cp "$TMP/signer.toml.good" "$SENTRY"
 
-# Re-publish unsigned: the old version's signature must survive
-# the entry rewrite, and only the new version is unsigned.
+# ML-DSA leg: an entry declaring mldsa_signature must fail loud
+# (no ML-DSA verifier in the stdlib yet) -- never be silently
+# accepted on the Ed25519 leg alone. Appended at the end of the
+# entry, it lands in the last [[versions]] block (0.1.0, the
+# only version so far), so a plain add selects it.
+printf 'mldsa_signature = "mldsa:00"\n' >> "$SENTRY"
+cd "$TMP"
+"$XPM" new mldsaapp >/dev/null
+cd "$TMP/mldsaapp"
+expect_fail_out "ML-DSA leg fails loud (no verifier yet)" \
+    "no ML-DSA verifier" \
+    env XPM_INDEX="$TMP/signindex" "$XPM" add signer
+cp "$TMP/signer.toml.good" "$SENTRY"
+
+# Re-publish: the old version's signature must survive the
+# entry rewrite, and the new version is signed too.
 cd "$TMP/signer"
 sed -i 's/^version = "0.1.0"/version = "0.2.0"/' xpm.toml
 gitc add -A
 gitc commit -qm "signer 0.2.0"
-expect_out "publish --unsigned is explicit" "signed: no (unsigned entry)" \
-    "$XPM" publish --unsigned --index="$TMP/signindex"
+expect_out "re-publish signs the new version" "signed: Ed25519 ed25519:" \
+    "$XPM" publish --index="$TMP/signindex"
 NSIG=$(grep -c '^signature = ' "$SENTRY")
-if [ "$NSIG" = "1" ] && grep -qF 'version = "0.2.0"' "$SENTRY"; then
+if [ "$NSIG" = "2" ] && grep -qF 'version = "0.2.0"' "$SENTRY"; then
     say_pass "previous signature survives re-publish rewrite"
 else
     say_fail "previous signature survives re-publish rewrite (signatures=$NSIG; entry: $(cat "$SENTRY"))"
@@ -544,7 +576,7 @@ expect_out "keygen --force rotates the key" "created Ed25519 signing key" \
 out=$("$XPM" publish --index="$TMP/signindex" 2>&1) && rc=0 || rc=$?
 NSIG=$(grep -c '^signature = ' "$SENTRY")
 if [ $rc -eq 0 ] && printf '%s' "$out" | grep -qF "key rotation" \
-    && [ "$NSIG" = "2" ]; then
+    && [ "$NSIG" = "3" ]; then
     say_pass "rotated key signs new version with a warning"
 else
     say_fail "rotated key signs new version (rc=$rc signatures=$NSIG; got: $out)"
@@ -553,8 +585,74 @@ if [ -f "$SPORE" ]; then
     expect_out "spore validator accepts rotated-key entry" "0 error(s)" \
         sh "$SPORE" validate "$TMP/signindex"
 fi
+# Sparse index fetch: serve a sparse/ tree (sharded entry +
+# security files, the layout Spore generates) from a local
+# HTTP server and point a github.com index URL at it via
+# XPM_SPARSE_RAW_BASE. Resolution must fetch the single entry
+# over HTTPS -- no index clone -- and still verify its
+# signature. signer is 6 chars, so its shard is si/gn.
+if command -v python3 >/dev/null 2>&1 && command -v curl >/dev/null 2>&1; then
+    mkdir -p "$TMP/sparse-root/xphage-lang/Spore/main/sparse/si/gn" \
+        "$TMP/sparse-root/xphage-lang/Spore/main/sparse/security"
+    cp "$SENTRY" "$TMP/sparse-root/xphage-lang/Spore/main/sparse/si/gn/signer.toml"
+    printf '{}\n' > "$TMP/sparse-root/xphage-lang/Spore/main/sparse/security/revocations.json"
+    printf '[]\n' > "$TMP/sparse-root/xphage-lang/Spore/main/sparse/security/advisories.json"
+    cat > "$TMP/serve_sparse.py" <<'PYEOF'
+import functools, sys
+from http.server import HTTPServer, SimpleHTTPRequestHandler
+root, portfile = sys.argv[1], sys.argv[2]
+handler = functools.partial(SimpleHTTPRequestHandler, directory=root)
+srv = HTTPServer(("127.0.0.1", 0), handler)
+open(portfile, "w").write(str(srv.server_address[1]))
+srv.serve_forever()
+PYEOF
+    python3 "$TMP/serve_sparse.py" "$TMP/sparse-root" "$TMP/sparse.port" &
+    SPARSE_PID=$!
+    SPARSE_PORT=""
+    i=0
+    while [ $i -lt 50 ]; do
+        if [ -s "$TMP/sparse.port" ]; then SPARSE_PORT=$(cat "$TMP/sparse.port"); break; fi
+        i=$((i + 1)); sleep 0.1
+    done
+    cd "$TMP"
+    "$XPM" new sparseapp >/dev/null
+    cd "$TMP/sparseapp"
+    out=$(env XPM_INDEX="https://github.com/xphage-lang/Spore" \
+        XPM_SPARSE_RAW_BASE="http://127.0.0.1:$SPARSE_PORT" \
+        XPM_CACHE_DIR="$TMP/cache-sparse" \
+        "$XPM" add signer 2>&1) && rc=0 || rc=$?
+    if [ $rc -eq 0 ] && printf '%s' "$out" | grep -qF "sparse index" \
+        && printf '%s' "$out" | grep -qF "Verified Ed25519 signature for signer" \
+        && printf '%s' "$out" | grep -qF "added signer 0.3.0"; then
+        say_pass "sparse fetch resolves + verifies without cloning the index"
+    else
+        say_fail "sparse fetch resolves + verifies (rc=$rc port=$SPARSE_PORT; got: $out)"
+    fi
+    if [ -d "$TMP/cache-sparse/index" ]; then
+        say_fail "sparse fetch does not clone the index"
+    else
+        say_pass "sparse fetch does not clone the index"
+    fi
+    # Sparse failure (dead raw base) falls back to cloning the
+    # index, loudly. signer is not in the real Spore registry,
+    # so the add then fails either way (offline clone error or
+    # package-not-found) -- the fallback warning is the assert.
+    cd "$TMP"
+    "$XPM" new sparsefbapp >/dev/null
+    cd "$TMP/sparsefbapp"
+    expect_fail_out "sparse failure falls back to index clone" \
+        "falling back to cloning the index" \
+        env XPM_INDEX="https://github.com/xphage-lang/Spore" \
+        XPM_SPARSE_RAW_BASE="http://127.0.0.1:1" \
+        XPM_CACHE_DIR="$TMP/cache-sparse-fb" \
+        "$XPM" add signer
+    kill $SPARSE_PID 2>/dev/null
+else
+    say_fail "sparse: python3 + curl available for the local sparse server test"
+fi
+
 # Private keys live only in this scratch tree, deleted below.
-rm -f "$KEY" "$KEY.pub"
+rm -f "$KEY" "$KEY.pub" "$TMP/early.key" "$TMP/early.key.pub"
 
 # ---------- 13. anonymous download statistics ----------
 # Local mock endpoint only -- never the production counter.
