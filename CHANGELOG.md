@@ -23,6 +23,8 @@ of the release notes, not an afterthought.
 
 ## [Unreleased]
 
+## [0.1.8] - 2026-12-28
+
 ### Added
 
 - Sparse index fetch: when the index location is an
