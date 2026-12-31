@@ -189,7 +189,7 @@ and finally the entry point (`[build] entry`, default `src/main.xp`). The
 binary lands in `target/<name>`. Compiler output — including errors — is
 passed through verbatim.
 
-### Full `.xui` app builds (Fusion UI)
+### Full `.xui` app builds (PhageUI)
 
 A project whose `[build] entry` is a `.xui` screen is a full
 Fusion app: XPM resolves the `fusion-ui` dependency (git, path

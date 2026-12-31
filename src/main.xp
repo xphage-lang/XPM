@@ -1983,7 +1983,7 @@ pulse cmd_new(name: str, template: str) -> void {
     if lib {
         man = man + "\n[lib]\npath = \"src/lib.xh\"\n"
     } elif template == "fusion" {
-        man = man + "fusion-ui = { git = \"https://github.com/xphage-lang/fusion-ui\" }\n"
+        man = man + "fusion-ui = { git = \"https://github.com/xphage-lang/PhageUI\" }\n"
         man = man + "\n[build]\nentry = \"src/app.xui\"\n"
     } elif template == "tri-modular" {
         man = man + "\n[build]\nentry = \"src/main.xp0\"\n"
@@ -2053,7 +2053,7 @@ pulse cmd_new(name: str, template: str) -> void {
     } elif template == "game" {
         shadow src = "// " + name + " -- game template: deterministic fixed-timestep\n"
         src = src + "// simulation core. Rendering/input plug in here (gfx module /\n"
-        src = src + "// Fusion UI); the simulation is pure and testable headlessly.\n\n"
+        src = src + "// PhageUI); the simulation is pure and testable headlessly.\n\n"
         src = src + "forge Player {\n    x: int\n    y: int\n    score: int\n}\n\n"
         src = src + "pulse step(p: mut_ref Player, tick: int) {\n"
         src = src + "    p.x += 1\n"
@@ -2119,7 +2119,7 @@ pulse cmd_new(name: str, template: str) -> void {
     write_file(path_join(dir, ".gitignore"), "/target\n")
     shadow readme = "# " + name + "\n\nAn XPhage package.\n"
     if template == "fusion" {
-        readme = readme + "\nFusion UI app: the screen is `src/app.xui` (declarative .xui,\n"
+        readme = readme + "\nPhageUI app: the screen is `src/app.xui` (declarative .xui,\n"
         readme = readme + "compiler-native lowering + flux, XPhage-style forge/probe/beam\n"
         readme = readme + "vocabulary). XPM resolves the fusion-ui engine dependency and\n"
         readme = readme + "builds the full app:\n\n    xpm run\n\n"
