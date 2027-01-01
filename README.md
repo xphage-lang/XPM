@@ -6,7 +6,7 @@
 [![Latest Release](https://img.shields.io/github/v/release/xphage-lang/XPM?style=flat&label=release&color=6C63FF)](https://github.com/xphage-lang/XPM/releases/latest)
 [![License](https://img.shields.io/badge/license-AGPL--3.0-00B8D4?style=flat)](LICENSE)
 [![Written in XPhage](https://img.shields.io/badge/written%20in-XPhage-E040FB?style=flat)](https://github.com/xphage-lang/XPhage)
-[![The XPM Book](https://img.shields.io/badge/book-The%20XPM%20Book-6C63FF?style=flat)](https://xphage-lang.github.io/xpm-book/)
+[![The XPM Book](https://img.shields.io/badge/book-The%20XPM%20Book-6C63FF?style=flat)](https://xphage.eu.cc/xpm-book/)
 
 XPM is the package manager for the [XPhage](https://github.com/xphage-lang/XPhage)
 programming language: Cargo-style project scaffolding, builds, git-based
@@ -21,7 +21,7 @@ a **Spore** registry index. It is the first of the three ecosystem tools
 
 ## Documentation
 
-**[The XPM Book](https://xphage-lang.github.io/xpm-book/)** is the official
+**[The XPM Book](https://xphage.eu.cc/xpm-book/)** is the official
 guide and reference for XPM, modelled on the Cargo Book. It covers getting
 started, dependencies, the manifest and lockfile, building and running,
 publishing and signing, registries and configuration, continuous
@@ -40,10 +40,10 @@ All XPhage ecosystem repositories live under the GitHub organisation
 | `xphage-lang/Spore` | the registry index (one TOML file per package) |
 | `xphage-lang/xforge` | the toolchain manager (future) |
 
-Web content is hosted with **GitHub Pages, without a custom domain**:
-`https://xphage-lang.github.io/<repo>` — so the registry discovery site
-will be `https://xphage-lang.github.io/Spore`. (The ecosystem specification
-was written against `spore.xphage.dev`; no domain exists, and the Pages
+Web content is hosted with **GitHub Pages** under the project's custom
+domain: `https://xphage.eu.cc/<repo>` — so the registry discovery site
+is `https://xphage.eu.cc/Spore`. (The ecosystem specification
+was written against `spore.xphage.dev`; that domain does not exist, and the
 URL above is the honest current equivalent. Package resolution never
 depends on the website: it reads the index as a git repository.)
 
